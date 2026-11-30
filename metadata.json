@@ -1,0 +1,6 @@
+{
+  "name": "Cortexis Brain Module",
+  "description": "Standalone modular AI brain controller with pluggable intelligence, memory, reasoning, prediction, action, and evolution submodules and a clear integration API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

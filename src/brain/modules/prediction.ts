@@ -1,0 +1,1620 @@
+import { randomUUID } from 'node:crypto';
+import { Type } from '@google/genai';
+import type {
+  AccuracyTrendPoint,
+  AgentSimulationSummary,
+  BayesianSignal,
+  BayesianUpdateTrace,
+  BrainSubmodule,
+  CalibrationBin,
+  DataQualityReport,
+  ForecastDriftReport,
+  ForecastingModelId,
+  ForecastRecord,
+  HistoricalAccuracyTrend,
+  LogisticClassificationResult,
+  ModelBenchmarkMetrics,
+  ModelComparisonReport,
+  MonteCarloSummary,
+  OracleCalibrationStats,
+  PredictionOutput,
+  SeasonalityReport,
+  SensitivityDriver,
+  StatisticalHypothesisTest,
+  StressTestScenario,
+  SubmoduleContext,
+  SubmoduleKind,
+  SubmoduleResult,
+  TimeSeriesAnomaly,
+  TimeSeriesHorizonPoint,
+  TimeSeriesTrend,
+} from '../types.ts';
+import { InMemoryForecastStore, type ForecastStore } from '../stores/jsonStores.ts';
+
+const PREDICTION_SCHEMA: Record<string, unknown> = {
+  type: Type.OBJECT,
+  properties: {
+    scenarios: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          outcome: { type: Type.STRING, description: 'Expected downstream outcome.' },
+          probability: { type: Type.NUMBER, description: 'Probability from 0.0 to 1.0.' },
+          impact: { type: Type.STRING, description: 'Must be one of: low, medium, high.' },
+          leadingIndicator: {
+            type: Type.STRING,
+            description: 'Early observable metric or signal indicating this scenario is unfolding.',
+          },
+          mitigation: { type: Type.STRING, description: 'Concrete safeguard or mitigation.' },
+        },
+        required: ['outcome', 'probability', 'impact', 'leadingIndicator', 'mitigation'],
+      },
+    },
+    risks: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Primary failure modes or unintended side effects.',
+    },
+    recommendedNextStep: {
+      type: Type.STRING,
+      description: 'Single highest-leverage next step for the host application.',
+    },
+    overallConfidence: {
+      type: Type.NUMBER,
+      description: 'Overall forecast confidence from 0.0 to 1.0.',
+    },
+  },
+  required: ['scenarios', 'risks', 'recommendedNextStep', 'overallConfidence'],
+};
+
+const IMPACT_WEIGHT: Record<'low' | 'medium' | 'high', number> = {
+  low: 0.25,
+  medium: 0.55,
+  high: 1.0,
+};
+
+/**
+ * Exact Bayesian probability update given prior P(H), likelihood P(E|H), and P(E|~H).
+ */
+export function bayesianUpdate(
+  prior: number,
+  likelihoodGivenHypothesis: number,
+  likelihoodGivenFalse: number
+): number {
+  const pH = Math.min(0.9999, Math.max(0.0001, prior));
+  const pEH = Math.min(0.9999, Math.max(0.0001, likelihoodGivenHypothesis));
+  const pEnotH = Math.min(0.9999, Math.max(0.0001, likelihoodGivenFalse));
+  const marginal = pEH * pH + pEnotH * (1 - pH);
+  return marginal === 0 ? pH : Number(((pEH * pH) / marginal).toFixed(4));
+}
+
+/**
+ * Sequential Bayesian log-odds updating across multiple independent evidence signals.
+ */
+export function bayesianSequentialUpdate(
+  prior: number,
+  signals: BayesianSignal[]
+): BayesianUpdateTrace {
+  const startPrior = Math.min(0.9999, Math.max(0.0001, prior));
+  let current = startPrior;
+  let lrProduct = 1;
+  const steps: BayesianUpdateTrace['steps'] = [];
+
+  for (const sig of signals) {
+    const pT = Math.min(0.9999, Math.max(0.0001, sig.likelihoodGivenTrue));
+    const pF = Math.min(0.9999, Math.max(0.0001, sig.likelihoodGivenFalse));
+    const lr = pT / pF;
+    lrProduct *= lr;
+    const next = bayesianUpdate(current, pT, pF);
+    steps.push({
+      label: sig.label,
+      priorBefore: Number(current.toFixed(4)),
+      posteriorAfter: next,
+      likelihoodRatio: Number(lr.toFixed(4)),
+    });
+    current = next;
+  }
+
+  const logit = (p: number) => Math.log(p / (1 - p));
+  const logOddsDelta = logit(Math.min(0.9999, Math.max(0.0001, current))) - logit(startPrior);
+
+  return {
+    prior: Number(startPrior.toFixed(4)),
+    posterior: Number(current.toFixed(4)),
+    likelihoodRatioProduct: Number(lrProduct.toFixed(4)),
+    logOddsDelta: Number(logOddsDelta.toFixed(4)),
+    steps,
+  };
+}
+
+/**
+ * Applies smooth temperature shrinkage calibration when historical forecast calibration
+ * shows systematic overconfidence or elevated Brier error.
+ */
+export function calibrateProbability(
+  rawProbability: number,
+  stats: OracleCalibrationStats
+): number {
+  const clamped = Math.min(0.995, Math.max(0.005, rawProbability));
+  if (stats.resolvedCount < 3) {
+    return Number(clamped.toFixed(4));
+  }
+
+  let temperature = 1.0;
+  if (stats.calibrationBias === 'overconfident' || stats.calibrationStatus === 'needs_recalibration') {
+    temperature = 0.8;
+  } else if (stats.calibrationBias === 'underconfident') {
+    temperature = 1.12;
+  }
+
+  const logOdds = Math.log(clamped / (1 - clamped));
+  const calibrated = 1 / (1 + Math.exp(-(logOdds * temperature)));
+  return Number(Math.min(0.995, Math.max(0.005, calibrated)).toFixed(4));
+}
+
+/**
+ * Deterministic seeded PRNG (Mulberry32) so Monte Carlo simulations are reproducible.
+ */
+function createRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function sampleStandardNormal(rng: () => number): number {
+  const u1 = Math.max(1e-9, rng());
+  const u2 = rng();
+  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+}
+
+/**
+ * Marsaglia & Tsang Gamma(shape, 1) sampler for exact Beta uncertainty modeling.
+ */
+function sampleGamma(shape: number, rng: () => number): number {
+  if (shape < 1) {
+    return sampleGamma(shape + 1, rng) * Math.pow(Math.max(1e-9, rng()), 1 / shape);
+  }
+  const d = shape - 1 / 3;
+  const c = 1 / Math.sqrt(9 * d);
+  while (true) {
+    const z = sampleStandardNormal(rng);
+    const v = Math.pow(1 + c * z, 3);
+    if (v <= 0) continue;
+    const u = Math.max(1e-9, rng());
+    if (u < 1 - 0.0331 * Math.pow(z, 4)) return d * v;
+    if (Math.log(u) < 0.5 * z * z + d * (1 - v + Math.log(v))) return d * v;
+  }
+}
+
+function sampleBeta(mean: number, concentration: number, rng: () => number): number {
+  const p = Math.min(0.995, Math.max(0.005, mean));
+  const alpha = Math.max(0.3, p * concentration);
+  const beta = Math.max(0.3, (1 - p) * concentration);
+  const g1 = sampleGamma(alpha, rng);
+  const g2 = sampleGamma(beta, rng);
+  const denom = g1 + g2;
+  return denom <= 0 ? p : g1 / denom;
+}
+
+function pearsonCorrelation(xs: number[], ys: number[]): number {
+  const n = xs.length;
+  if (n < 2) return 0;
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += xs[i];
+    sumY += ys[i];
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  let num = 0;
+  let denX = 0;
+  let denY = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i] - meanX;
+    const dy = ys[i] - meanY;
+    num += dx * dy;
+    denX += dx * dx;
+    denY += dy * dy;
+  }
+  const denom = Math.sqrt(denX * denY);
+  return denom <= 1e-12 ? 0 : num / denom;
+}
+
+/**
+ * Runs Beta-perturbed Monte Carlo simulation over scenarios to compute full tail-risk
+ * percentiles (P10..P99), VaR 95%, Conditional VaR 95% (Expected Shortfall),
+ * 95% confidence interval, and variance-based sensitivity drivers.
+ */
+export function runMonteCarloSimulation(
+  scenarios: PredictionOutput['scenarios'],
+  trials = 3000,
+  seed = 1337
+): MonteCarloSummary {
+  if (scenarios.length === 0) {
+    return {
+      trials: 0,
+      meanRiskExposure: 0,
+      stdDev: 0,
+      p10: 0,
+      p25: 0,
+      p50: 0,
+      p75: 0,
+      p90: 0,
+      p95: 0,
+      p99: 0,
+      valueAtRisk95: 0,
+      conditionalVaR95: 0,
+      confidenceInterval95: [0, 0],
+      sensitivityDrivers: [],
+    };
+  }
+
+  const rng = createRng(seed);
+  const outcomes: number[] = [];
+  const scenarioSeries: number[][] = scenarios.map(() => []);
+
+  for (let i = 0; i < trials; i++) {
+    let exposure = 0;
+    for (let sIdx = 0; sIdx < scenarios.length; sIdx++) {
+      const sc = scenarios[sIdx];
+      // Beta-distributed parameter uncertainty (kappa=18 effective observations)
+      const pSample = sampleBeta(sc.probability, 18, rng);
+      let contribution = 0;
+      if (rng() < pSample) {
+        // Lognormal-style severity multiplier around impact weight
+        const severityFactor = Math.exp(sampleStandardNormal(rng) * 0.14);
+        contribution = IMPACT_WEIGHT[sc.impact] * Math.min(1.5, Math.max(0.65, severityFactor));
+        exposure += contribution;
+      }
+      scenarioSeries[sIdx].push(contribution);
+    }
+    const normalized = Math.min(1, exposure / Math.max(1, scenarios.length));
+    outcomes.push(normalized);
+  }
+
+  // Sensitivity drivers computed on original trial ordering before sorting
+  const rawDrivers = scenarios.map((sc, idx) => {
+    const r = pearsonCorrelation(scenarioSeries[idx], outcomes);
+    const r2 = r * r;
+    return {
+      outcome: sc.outcome,
+      correlation: Number(r.toFixed(4)),
+      rawShare: r2,
+    };
+  });
+  const totalShare = rawDrivers.reduce((acc, d) => acc + d.rawShare, 0) || 1;
+  const sensitivityDrivers: SensitivityDriver[] = rawDrivers
+    .map((d) => ({
+      outcome: d.outcome,
+      correlation: d.correlation,
+      varianceContribution: Number((d.rawShare / totalShare).toFixed(4)),
+    }))
+    .sort((a, b) => b.varianceContribution - a.varianceContribution)
+    .slice(0, 5);
+
+  const sorted = [...outcomes].sort((a, b) => a - b);
+  const mean = sorted.reduce((acc, v) => acc + v, 0) / sorted.length;
+  const variance =
+    sorted.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) / sorted.length;
+  const stdDev = Math.sqrt(variance);
+  const stdErr = stdDev / Math.sqrt(sorted.length);
+
+  const quantile = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+  const var95 = quantile(0.95);
+  const tailStart = Math.max(0, Math.floor(0.95 * sorted.length));
+  const tailSlice = sorted.slice(tailStart);
+  const cvar95 =
+    tailSlice.length > 0
+      ? tailSlice.reduce((acc, v) => acc + v, 0) / tailSlice.length
+      : var95;
+
+  return {
+    trials,
+    meanRiskExposure: Number(mean.toFixed(4)),
+    stdDev: Number(stdDev.toFixed(4)),
+    p10: Number(quantile(0.1).toFixed(4)),
+    p25: Number(quantile(0.25).toFixed(4)),
+    p50: Number(quantile(0.5).toFixed(4)),
+    p75: Number(quantile(0.75).toFixed(4)),
+    p90: Number(quantile(0.9).toFixed(4)),
+    p95: Number(var95.toFixed(4)),
+    p99: Number(quantile(0.99).toFixed(4)),
+    valueAtRisk95: Number(var95.toFixed(4)),
+    conditionalVaR95: Number(cvar95.toFixed(4)),
+    confidenceInterval95: [
+      Number(Math.max(0, mean - 1.96 * stdErr).toFixed(4)),
+      Number(Math.min(1, mean + 1.96 * stdErr).toFixed(4)),
+    ],
+    sensitivityDrivers,
+  };
+}
+
+/**
+ * Ensemble Time-Series Forecaster combining:
+ * 1. Ordinary Least Squares (OLS) linear trend & R^2 goodness of fit
+ * 2. Holt Double Exponential Smoothing (level + trend)
+ * 3. Multi-horizon step forecasts (t+1, t+2, t+3, t+5) with expanding 95% intervals
+ * 4. Z-score anomaly detection & momentum acceleration detection
+ */
+export function analyzeTimeSeries(series: number[]): TimeSeriesTrend | undefined {
+  if (!Array.isArray(series) || series.length < 3) return undefined;
+  const clean = series.filter((n) => typeof n === 'number' && Number.isFinite(n));
+  if (clean.length < 3) return undefined;
+
+  const n = clean.length;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXY = 0;
+  let sumX2 = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += i;
+    sumY += clean[i];
+    sumXY += i * clean[i];
+    sumX2 += i * i;
+  }
+
+  const meanY = sumY / n;
+  const denom = n * sumX2 - sumX * sumX;
+  const slope = denom === 0 ? 0 : (n * sumXY - sumX * sumY) / denom;
+  const intercept = (sumY - slope * sumX) / n;
+
+  const residuals = clean.map((y, i) => y - (slope * i + intercept));
+  const ssRes = residuals.reduce((acc, r) => acc + r * r, 0);
+  const ssTot = clean.reduce((acc, y) => acc + Math.pow(y - meanY, 2), 0);
+  const rSquared = ssTot <= 1e-12 ? 1 : Math.max(0, Math.min(1, 1 - ssRes / ssTot));
+  const residualVar = ssRes / Math.max(1, n - 2);
+  const volatility = Math.sqrt(residualVar);
+
+  // Holt Double Exponential Smoothing
+  const alpha = 0.45;
+  const beta = 0.25;
+  let level = clean[0];
+  let holtTrend = clean[1] - clean[0];
+  for (let i = 1; i < n; i++) {
+    const prevLevel = level;
+    level = alpha * clean[i] + (1 - alpha) * (level + holtTrend);
+    holtTrend = beta * (level - prevLevel) + (1 - beta) * holtTrend;
+  }
+
+  // Blend Holt & OLS weighted by R^2 stability
+  const olsWeight = Math.min(0.7, Math.max(0.3, rSquared));
+  const holtWeight = 1 - olsWeight;
+
+  const horizons = [1, 2, 3, 5];
+  const horizonForecasts: TimeSeriesHorizonPoint[] = horizons.map((step) => {
+    const olsEst = slope * (n - 1 + step) + intercept;
+    const holtEst = level + step * holtTrend;
+    const estimate = olsWeight * olsEst + holtWeight * holtEst;
+    const spread = 1.96 * volatility * Math.sqrt(step);
+    return {
+      step,
+      estimate: Number(estimate.toFixed(4)),
+      holtEstimate: Number(holtEst.toFixed(4)),
+      olsEstimate: Number(olsEst.toFixed(4)),
+      interval95: [
+        Number((estimate - spread).toFixed(4)),
+        Number((estimate + spread).toFixed(4)),
+      ],
+    };
+  });
+
+  // Z-score anomaly detection on OLS residuals (or raw deviations if variance=0)
+  const anomalies: TimeSeriesAnomaly[] = [];
+  if (volatility > 1e-9) {
+    for (let i = 0; i < n; i++) {
+      const z = residuals[i] / volatility;
+      if (Math.abs(z) >= 2.0) {
+        anomalies.push({
+          index: i,
+          value: Number(clean[i].toFixed(4)),
+          zScore: Number(z.toFixed(2)),
+          direction: z > 0 ? 'spike_high' : 'drop_low',
+        });
+      }
+    }
+  }
+
+  // Momentum acceleration detection comparing recent vs earlier velocity
+  let momentum: TimeSeriesTrend['momentum'] = 'steady';
+  if (n >= 4) {
+    const mid = Math.floor(n / 2);
+    const earlySlope = (clean[mid] - clean[0]) / Math.max(1, mid);
+    const lateSlope = (clean[n - 1] - clean[mid]) / Math.max(1, n - 1 - mid);
+    const delta = Math.abs(lateSlope) - Math.abs(earlySlope);
+    const thresh = Math.max(0.05 * Math.abs(meanY), 0.1);
+    if (delta > thresh) momentum = 'accelerating';
+    else if (delta < -thresh) momentum = 'decelerating';
+  }
+
+  const nextHorizon = horizonForecasts[0];
+  const direction: TimeSeriesTrend['direction'] =
+    slope > 0.02 * Math.max(1, Math.abs(meanY))
+      ? 'upward'
+      : slope < -0.02 * Math.max(1, Math.abs(meanY))
+        ? 'downward'
+        : 'stable';
+
+  return {
+    observations: n,
+    slope: Number(slope.toFixed(4)),
+    rSquared: Number(rSquared.toFixed(4)),
+    direction,
+    momentum,
+    volatility: Number(volatility.toFixed(4)),
+    nextEstimate: nextHorizon.estimate,
+    interval95: nextHorizon.interval95,
+    horizonForecasts,
+    anomalies,
+  };
+}
+
+/**
+ * Analyzes long-term forecast accuracy patterns across resolved historical records
+ * using Brier accuracy (1 - brierScore), trailing rolling average, cumulative baseline,
+ * OLS linear regression trend, Holt+OLS projection, and Z-score anomaly detection.
+ */
+export function analyzeHistoricalAccuracyTrend(
+  forecasts: ForecastRecord[],
+  rollingWindowSize = 3
+): HistoricalAccuracyTrend {
+  const resolved = forecasts
+    .map((f, originalIdx) => ({ f, originalIdx }))
+    .filter(
+      ({ f }) => f.resolved && typeof f.brierScore === 'number' && Number.isFinite(f.brierScore)
+    );
+
+  // Order chronologically ascending; tie-break by reverse original index since forecasts are unshifted
+  resolved.sort((a, b) => {
+    const ta = new Date(a.f.resolvedAt ?? a.f.createdAt).getTime();
+    const tb = new Date(b.f.resolvedAt ?? b.f.createdAt).getTime();
+    if (ta !== tb) return ta - tb;
+    return b.originalIdx - a.originalIdx;
+  });
+
+  if (resolved.length === 0) {
+    return {
+      observations: 0,
+      trajectory: 'insufficient_data',
+      momentum: 'steady',
+      slopePerForecast: 0,
+      rSquared: 0,
+      rollingWindowSize,
+      latestAccuracy: null,
+      latestRollingAccuracy: null,
+      cumulativeAccuracy: null,
+      projectedNextAccuracy: null,
+      projectedInterval95: null,
+      anomalyCount: 0,
+      points: [],
+    };
+  }
+
+  const accuracySeries = resolved.map(({ f }) =>
+    Number(Math.min(1, Math.max(0, 1 - (f.brierScore ?? 0))).toFixed(4))
+  );
+
+  const n = accuracySeries.length;
+  const ts = n >= 3 ? analyzeTimeSeries(accuracySeries) : undefined;
+  const meanX = (n - 1) / 2;
+  const meanY = accuracySeries.reduce((acc, v) => acc + v, 0) / n;
+  const intercept = ts ? meanY - ts.slope * meanX : meanY;
+  const anomalyMap = new Map<number, TimeSeriesAnomaly>();
+  if (ts) {
+    for (const a of ts.anomalies) {
+      anomalyMap.set(a.index, a);
+    }
+  }
+
+  let runningSum = 0;
+  const points: AccuracyTrendPoint[] = resolved.map(({ f }, idx) => {
+    const acc = accuracySeries[idx];
+    runningSum += acc;
+    const winStart = Math.max(0, idx - rollingWindowSize + 1);
+    const winSlice = accuracySeries.slice(winStart, idx + 1);
+    const rolling = winSlice.reduce((s, v) => s + v, 0) / winSlice.length;
+    const anomaly = anomalyMap.get(idx);
+    const olsVal = ts ? Math.min(1, Math.max(0, ts.slope * idx + intercept)) : undefined;
+
+    return {
+      index: idx + 1,
+      forecastId: f.id,
+      statement: f.statement,
+      timestamp: f.resolvedAt ?? f.createdAt,
+      brierScore: Number((f.brierScore ?? 0).toFixed(4)),
+      accuracyScore: acc,
+      rollingAccuracy: Number(rolling.toFixed(4)),
+      cumulativeAccuracy: Number((runningSum / (idx + 1)).toFixed(4)),
+      olsFittedAccuracy: olsVal !== undefined ? Number(olsVal.toFixed(4)) : undefined,
+      isAnomaly: anomaly ? true : undefined,
+      zScore: anomaly?.zScore,
+    };
+  });
+
+  const latest = points[points.length - 1];
+  const trajectory: HistoricalAccuracyTrend['trajectory'] = !ts
+    ? 'insufficient_data'
+    : ts.direction === 'upward'
+      ? 'improving'
+      : ts.direction === 'downward'
+        ? 'degrading'
+        : 'stable';
+
+  const clamp01 = (v: number) => Number(Math.min(1, Math.max(0, v)).toFixed(4));
+
+  return {
+    observations: n,
+    trajectory,
+    momentum: ts?.momentum ?? 'steady',
+    slopePerForecast: ts?.slope ?? 0,
+    rSquared: ts?.rSquared ?? 0,
+    rollingWindowSize,
+    latestAccuracy: latest.accuracyScore,
+    latestRollingAccuracy: latest.rollingAccuracy,
+    cumulativeAccuracy: latest.cumulativeAccuracy,
+    projectedNextAccuracy: ts ? clamp01(ts.nextEstimate) : null,
+    projectedInterval95: ts ? [clamp01(ts.interval95[0]), clamp01(ts.interval95[1])] : null,
+    anomalyCount: ts?.anomalies.length ?? 0,
+    points,
+  };
+}
+
+function fitOlsForecasts(prefix: number[], steps: number[]): { preds: number[]; rSquared: number; residualStd: number } {
+  const n = prefix.length;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXY = 0;
+  let sumX2 = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += i;
+    sumY += prefix[i];
+    sumXY += i * prefix[i];
+    sumX2 += i * i;
+  }
+  const meanY = sumY / n;
+  const denom = n * sumX2 - sumX * sumX;
+  const slope = denom === 0 ? 0 : (n * sumXY - sumX * sumY) / denom;
+  const intercept = (sumY - slope * sumX) / n;
+  const ssRes = prefix.reduce((acc, y, i) => acc + Math.pow(y - (slope * i + intercept), 2), 0);
+  const ssTot = prefix.reduce((acc, y) => acc + Math.pow(y - meanY, 2), 0);
+  const rSquared = ssTot <= 1e-12 ? 1 : Math.max(0, Math.min(1, 1 - ssRes / ssTot));
+  const residualStd = Math.sqrt(ssRes / Math.max(1, n - 2));
+  return {
+    preds: steps.map((s) => slope * (n - 1 + s) + intercept),
+    rSquared,
+    residualStd,
+  };
+}
+
+function fitHoltForecasts(prefix: number[], steps: number[], alpha = 0.45, beta = 0.25): number[] {
+  const n = prefix.length;
+  let level = prefix[0];
+  let trend = n > 1 ? prefix[1] - prefix[0] : 0;
+  for (let i = 1; i < n; i++) {
+    const prev = level;
+    level = alpha * prefix[i] + (1 - alpha) * (level + trend);
+    trend = beta * (level - prev) + (1 - beta) * trend;
+  }
+  return steps.map((s) => level + s * trend);
+}
+
+/**
+ * Runs a true rolling walk-forward backtest comparing five quantitative forecasting models
+ * against the exact same numeric dataset, plus optional calibration baseline comparison.
+ */
+export function compareForecastingModels(
+  series: number[],
+  forecasts: ForecastRecord[] = []
+): ModelComparisonReport {
+  const clean = series.filter((n) => typeof n === 'number' && Number.isFinite(n));
+  if (clean.length < 4) {
+    throw new Error('At least 4 numeric observations are required to run walk-forward model comparison.');
+  }
+
+  const n = clean.length;
+  const startIdx = Math.min(n - 1, Math.max(2, Math.floor(n / 3)));
+
+  const modelSpecs: Array<{
+    modelId: ForecastingModelId;
+    modelName: string;
+    family: string;
+    predict: (prefix: number[], steps: number[]) => number[];
+  }> = [
+    {
+      modelId: 'genesis_ensemble',
+      modelName: 'GENESIS Hybrid Ensemble',
+      family: 'R²-weighted OLS + Holt',
+      predict: (prefix, steps) => {
+        const ols = fitOlsForecasts(prefix, steps);
+        const holt = fitHoltForecasts(prefix, steps);
+        const wOls = Math.min(0.7, Math.max(0.3, ols.rSquared));
+        return steps.map((_, idx) => wOls * ols.preds[idx] + (1 - wOls) * holt[idx]);
+      },
+    },
+    {
+      modelId: 'holt_smoothing',
+      modelName: 'Holt Double Exponential',
+      family: 'Adaptive level + trend',
+      predict: (prefix, steps) => fitHoltForecasts(prefix, steps),
+    },
+    {
+      modelId: 'ols_linear',
+      modelName: 'OLS Linear Regression',
+      family: 'Global parametric trend',
+      predict: (prefix, steps) => fitOlsForecasts(prefix, steps).preds,
+    },
+    {
+      modelId: 'moving_average_3',
+      modelName: '3-Point Moving Average',
+      family: 'Short-window smoother',
+      predict: (prefix, steps) => {
+        const win = prefix.slice(-3);
+        const avg = win.reduce((s, v) => s + v, 0) / win.length;
+        return steps.map(() => avg);
+      },
+    },
+    {
+      modelId: 'naive_persistence',
+      modelName: 'Naive Persistence',
+      family: 'Random walk baseline',
+      predict: (prefix, steps) => {
+        const last = prefix[prefix.length - 1];
+        return steps.map(() => last);
+      },
+    },
+  ];
+
+  const horizons = [1, 2, 3, 5];
+
+  const evaluated: ModelBenchmarkMetrics[] = modelSpecs.map((spec) => {
+    const t0 = performance.now();
+    const predictions: ModelBenchmarkMetrics['predictions'] = [];
+    let absErrSum = 0;
+    let sqErrSum = 0;
+    let apeSum = 0;
+    let dirCorrect = 0;
+
+    for (let t = startIdx; t < n; t++) {
+      const prefix = clean.slice(0, t);
+      const predicted = spec.predict(prefix, [1])[0];
+      const actual = clean[t];
+      const err = actual - predicted;
+      const absErr = Math.abs(err);
+      absErrSum += absErr;
+      sqErrSum += err * err;
+      apeSum += absErr / Math.max(Math.abs(actual), 1e-6);
+
+      const prevActual = clean[t - 1];
+      const predDelta = predicted - prevActual;
+      const actualDelta = actual - prevActual;
+      if (
+        (predDelta >= 0 && actualDelta >= 0) ||
+        (predDelta < 0 && actualDelta < 0)
+      ) {
+        dirCorrect += 1;
+      }
+
+      predictions.push({
+        index: t,
+        actual: Number(actual.toFixed(4)),
+        predicted: Number(predicted.toFixed(4)),
+        absError: Number(absErr.toFixed(4)),
+      });
+    }
+
+    const evalCount = Math.max(1, predictions.length);
+    const rmse = Math.sqrt(sqErrSum / evalCount);
+    const mae = absErrSum / evalCount;
+    const mapePct = (apeSum / evalCount) * 100;
+    const directionalAccuracyPct = (dirCorrect / evalCount) * 100;
+
+    // 95% empirical error interval coverage across walk-forward points
+    const bandWidth = Math.max(1e-6, 1.96 * rmse);
+    const covered = predictions.filter((p) => p.absError <= bandWidth).length;
+    const interval95CoveragePct = (covered / evalCount) * 100;
+
+    const fullHorizons = spec.predict(clean, horizons);
+    const elapsedMs = Math.max(0.01, performance.now() - t0);
+
+    return {
+      modelId: spec.modelId,
+      modelName: spec.modelName,
+      family: spec.family,
+      mae: Number(mae.toFixed(4)),
+      rmse: Number(rmse.toFixed(4)),
+      mapePct: Number(mapePct.toFixed(2)),
+      directionalAccuracyPct: Number(directionalAccuracyPct.toFixed(1)),
+      interval95CoveragePct: Number(interval95CoveragePct.toFixed(1)),
+      nextStepEstimate: Number(fullHorizons[0].toFixed(4)),
+      horizonForecasts: horizons.map((step, i) => ({
+        step,
+        estimate: Number(fullHorizons[i].toFixed(4)),
+      })),
+      predictions,
+      rank: 1,
+      isWinner: false,
+      computeTimeMs: Number(elapsedMs.toFixed(3)),
+    };
+  });
+
+  evaluated.sort((a, b) => a.rmse - b.rmse);
+  evaluated.forEach((m, idx) => {
+    m.rank = idx + 1;
+    m.isWinner = idx === 0;
+  });
+
+  const resolvedForecasts = forecasts.filter(
+    (f) => f.resolved && typeof f.brierScore === 'number'
+  );
+  let calibrationBaselineComparison: ModelComparisonReport['calibrationBaselineComparison'];
+  if (resolvedForecasts.length > 0) {
+    let calBrier = 0;
+    let rawBrier = 0;
+    let calLL = 0;
+    let rawLL = 0;
+    for (const f of resolvedForecasts) {
+      const y = f.actualOccurred ? 1 : 0;
+      const pCal = Math.min(0.999, Math.max(0.001, f.predictedProbability));
+      const pRaw = Math.min(
+        0.999,
+        Math.max(0.001, typeof f.rawProbability === 'number' ? f.rawProbability : f.predictedProbability)
+      );
+      calBrier += Math.pow(f.predictedProbability - y, 2);
+      rawBrier += Math.pow(pRaw - y, 2);
+      calLL += -(y * Math.log(pCal) + (1 - y) * Math.log(1 - pCal));
+      rawLL += -(y * Math.log(pRaw) + (1 - y) * Math.log(1 - pRaw));
+    }
+    const count = resolvedForecasts.length;
+    calibrationBaselineComparison = {
+      evaluatedForecasts: count,
+      calibratedBrier: Number((calBrier / count).toFixed(4)),
+      rawBrier: Number((rawBrier / count).toFixed(4)),
+      uniformBaselineBrier: 0.25,
+      calibratedLogLoss: Number((calLL / count).toFixed(4)),
+      rawLogLoss: Number((rawLL / count).toFixed(4)),
+    };
+  }
+
+  return {
+    datasetLength: n,
+    evaluationPoints: evaluated[0]?.predictions.length ?? 0,
+    dataset: clean.map((v) => Number(v.toFixed(4))),
+    winnerModelId: evaluated[0].modelId,
+    winnerModelName: evaluated[0].modelName,
+    models: evaluated,
+    calibrationBaselineComparison,
+  };
+}
+
+function extractNumericSeriesFromPayload(payload?: Record<string, unknown>): {
+  cleanSeries?: number[];
+  rawSeries?: Array<number | null>;
+} {
+  if (!payload) return {};
+  for (const val of Object.values(payload)) {
+    if (
+      Array.isArray(val) &&
+      val.length >= 3 &&
+      val.some((x) => typeof x === 'number' && Number.isFinite(x)) &&
+      val.every((x) => x === null || x === undefined || (typeof x === 'number' && Number.isFinite(x)))
+    ) {
+      const raw = val as Array<number | null>;
+      const { imputed } = validateAndImputeSeries(raw);
+      return { cleanSeries: imputed, rawSeries: raw };
+    }
+  }
+  return {};
+}
+
+/**
+ * Handles missing-data linear interpolation, 3-sigma outlier counting, and data quality profiling.
+ */
+export function validateAndImputeSeries(
+  rawSeries: Array<number | null | undefined>,
+  sourceFreshness: DataQualityReport['freshnessStatus'] = 'unspecified'
+): { imputed: number[]; quality: DataQualityReport } {
+  const validIndices: number[] = [];
+  for (let i = 0; i < rawSeries.length; i++) {
+    const v = rawSeries[i];
+    if (typeof v === 'number' && Number.isFinite(v)) validIndices.push(i);
+  }
+
+  if (validIndices.length === 0) {
+    return {
+      imputed: [],
+      quality: {
+        rawObservations: rawSeries.length,
+        validObservations: 0,
+        imputedCount: 0,
+        outlierCount: 0,
+        completenessScore: 0,
+        sourceReliability: 'low',
+        freshnessStatus: sourceFreshness,
+      },
+    };
+  }
+
+  const imputed: number[] = [];
+  let imputedCount = 0;
+  for (let i = 0; i < rawSeries.length; i++) {
+    const v = rawSeries[i];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      imputed.push(v);
+    } else {
+      imputedCount += 1;
+      const prevIdx = [...validIndices].reverse().find((idx) => idx < i);
+      const nextIdx = validIndices.find((idx) => idx > i);
+      if (prevIdx !== undefined && nextIdx !== undefined) {
+        const ratio = (i - prevIdx) / (nextIdx - prevIdx);
+        const val = (rawSeries[prevIdx] as number) + ratio * ((rawSeries[nextIdx] as number) - (rawSeries[prevIdx] as number));
+        imputed.push(Number(val.toFixed(4)));
+      } else {
+        const edgeIdx = prevIdx ?? nextIdx ?? validIndices[0];
+        imputed.push(rawSeries[edgeIdx] as number);
+      }
+    }
+  }
+
+  const mean = imputed.reduce((a, b) => a + b, 0) / imputed.length;
+  const std = Math.sqrt(imputed.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / imputed.length);
+  const outlierCount = std > 1e-9 ? imputed.filter((v) => Math.abs((v - mean) / std) >= 2.5).length : 0;
+  const completeness = validIndices.length / Math.max(1, rawSeries.length);
+
+  return {
+    imputed,
+    quality: {
+      rawObservations: rawSeries.length,
+      validObservations: validIndices.length,
+      imputedCount,
+      outlierCount,
+      completenessScore: Number(completeness.toFixed(3)),
+      sourceReliability: completeness >= 0.9 ? 'high' : completeness >= 0.7 ? 'moderate' : 'low',
+      freshnessStatus: sourceFreshness,
+    },
+  };
+}
+
+/**
+ * Computes Sample Autocorrelation Function (ACF) across lags 1..floor(n/2) to detect periodic cycles.
+ */
+export function detectSeasonalityAcf(series: number[]): SeasonalityReport {
+  const clean = series.filter((n) => typeof n === 'number' && Number.isFinite(n));
+  if (clean.length < 6) {
+    return {
+      detected: false,
+      dominantPeriod: null,
+      autocorrelationStrength: 0,
+      lagCorrelations: [],
+    };
+  }
+
+  const n = clean.length;
+  const mean = clean.reduce((a, b) => a + b, 0) / n;
+  const denom = clean.reduce((a, b) => a + Math.pow(b - mean, 2), 0);
+  if (denom <= 1e-12) {
+    return {
+      detected: false,
+      dominantPeriod: null,
+      autocorrelationStrength: 0,
+      lagCorrelations: [],
+    };
+  }
+
+  const maxLag = Math.min(24, Math.floor(n / 2));
+  const lagCorrelations: Array<{ lag: number; acf: number }> = [];
+  let bestLag: number | null = null;
+  let bestAcf = 0;
+
+  for (let lag = 1; lag <= maxLag; lag++) {
+    let num = 0;
+    for (let t = 0; t < n - lag; t++) {
+      num += (clean[t] - mean) * (clean[t + lag] - mean);
+    }
+    const acf = Number((num / denom).toFixed(4));
+    lagCorrelations.push({ lag, acf });
+    if (lag >= 2 && acf > bestAcf) {
+      bestAcf = acf;
+      bestLag = lag;
+    }
+  }
+
+  const detected = bestLag !== null && bestAcf >= 0.42;
+  return {
+    detected,
+    dominantPeriod: detected ? bestLag : null,
+    autocorrelationStrength: Number(bestAcf.toFixed(4)),
+    lagCorrelations: lagCorrelations.slice(0, 12),
+  };
+}
+
+/**
+ * Logistic binary classification scorer with log-odds and confidence interval.
+ */
+export function predictBinaryClassification(
+  features: number[],
+  weights: number[],
+  intercept = 0
+): LogisticClassificationResult {
+  const len = Math.min(features.length, weights.length);
+  let z = intercept;
+  for (let i = 0; i < len; i++) {
+    z += features[i] * weights[i];
+  }
+  const clampedZ = Math.max(-20, Math.min(20, z));
+  const prob = 1 / (1 + Math.exp(-clampedZ));
+  const se = Math.sqrt(Math.max(1e-4, prob * (1 - prob)) / Math.max(4, len + 2));
+  return {
+    probability: Number(prob.toFixed(4)),
+    predictedClass: prob >= 0.5 ? 1 : 0,
+    logOdds: Number(clampedZ.toFixed(4)),
+    confidenceInterval95: [
+      Number(Math.max(0, prob - 1.96 * se).toFixed(4)),
+      Number(Math.min(1, prob + 1.96 * se).toFixed(4)),
+    ],
+  };
+}
+
+function approxNormalTwoTailedPValue(zAbs: number): number {
+  // Abramowitz & Stegun erfc approximation for two-tailed normal/t large-sample p-value
+  const x = zAbs / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const erfc =
+    t *
+    (0.254829592 +
+      t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) *
+    Math.exp(-x * x);
+  return Math.max(0, Math.min(1, erfc));
+}
+
+/**
+ * Runs a Welch two-sample t-test (or one-sample t-test against hypothesized mean)
+ * returning test statistic, Welch-Satterthwaite degrees of freedom, p-value estimate, and Cohen's d.
+ */
+export function runHypothesisTest(
+  sampleA: number[],
+  sampleBOrNullMean: number[] | number
+): StatisticalHypothesisTest;
+export function runHypothesisTest(input: {
+  groupA: number[];
+  groupB?: number[];
+  nullMean?: number;
+}): StatisticalHypothesisTest;
+export function runHypothesisTest(
+  sampleAOrInput: number[] | { groupA: number[]; groupB?: number[]; nullMean?: number },
+  sampleBOrNullMean?: number[] | number
+): StatisticalHypothesisTest {
+  const rawSampleA = Array.isArray(sampleAOrInput) ? sampleAOrInput : sampleAOrInput.groupA;
+  const resolvedTarget = Array.isArray(sampleAOrInput)
+    ? sampleBOrNullMean
+    : sampleAOrInput.groupB ?? sampleAOrInput.nullMean;
+
+  const a = rawSampleA.filter((x) => typeof x === 'number' && Number.isFinite(x));
+  if (a.length < 2) {
+    throw new Error('Hypothesis test requires at least 2 numeric observations in sampleA.');
+  }
+  const meanA = a.reduce((s, v) => s + v, 0) / a.length;
+  const varA = a.reduce((s, v) => s + Math.pow(v - meanA, 2), 0) / (a.length - 1);
+
+  if (typeof resolvedTarget === 'number') {
+    const se = Math.sqrt(Math.max(1e-12, varA) / a.length);
+    const t = (meanA - resolvedTarget) / se;
+    const df = a.length - 1;
+    const pVal = approxNormalTwoTailedPValue(Math.abs(t));
+    const d = (meanA - resolvedTarget) / Math.sqrt(Math.max(1e-12, varA));
+    return {
+      testType: 'one_sample_t_test',
+      testStatistic: Number(t.toFixed(4)),
+      degreesOfFreedom: df,
+      pValueEstimate: Number(pVal.toFixed(4)),
+      effectSize: Number(d.toFixed(4)),
+      rejectNullAt05: pVal < 0.05,
+      interpretation:
+        pVal < 0.05
+          ? `Reject H0 at alpha=0.05 (t=${t.toFixed(2)}, p≈${pVal.toFixed(4)}, Cohen d=${d.toFixed(2)}).`
+          : `Fail to reject H0 at alpha=0.05 (t=${t.toFixed(2)}, p≈${pVal.toFixed(4)}).`,
+    };
+  }
+
+  if (!Array.isArray(resolvedTarget)) {
+    throw new Error('Hypothesis test requires either a comparison sample array (groupB) or numeric nullMean.');
+  }
+  const b = resolvedTarget.filter((x) => typeof x === 'number' && Number.isFinite(x));
+  if (b.length < 2) {
+    throw new Error('Two-sample Welch t-test requires at least 2 observations in sampleB.');
+  }
+  const meanB = b.reduce((s, v) => s + v, 0) / b.length;
+  const varB = b.reduce((s, v) => s + Math.pow(v - meanB, 2), 0) / (b.length - 1);
+  const seA = varA / a.length;
+  const seB = varB / b.length;
+  const seSum = Math.max(1e-12, seA + seB);
+  const t = (meanA - meanB) / Math.sqrt(seSum);
+  const df =
+    (seSum * seSum) /
+    (Math.pow(seA, 2) / Math.max(1, a.length - 1) + Math.pow(seB, 2) / Math.max(1, b.length - 1));
+  const pooledStd = Math.sqrt(((a.length - 1) * varA + (b.length - 1) * varB) / (a.length + b.length - 2));
+  const d = (meanA - meanB) / Math.max(1e-9, pooledStd);
+  const pVal = approxNormalTwoTailedPValue(Math.abs(t));
+
+  return {
+    testType: 'welch_t_test',
+    testStatistic: Number(t.toFixed(4)),
+    degreesOfFreedom: Number(df.toFixed(2)),
+    pValueEstimate: Number(pVal.toFixed(4)),
+    effectSize: Number(d.toFixed(4)),
+    rejectNullAt05: pVal < 0.05,
+    interpretation:
+      pVal < 0.05
+        ? `Significant difference between groups (Welch t=${t.toFixed(2)}, df=${df.toFixed(1)}, p≈${pVal.toFixed(4)}, d=${d.toFixed(2)}).`
+        : `No statistically significant difference at alpha=0.05 (Welch t=${t.toFixed(2)}, p≈${pVal.toFixed(4)}).`,
+  };
+}
+
+/**
+ * Deterministic counterfactual stress testing across scenario portfolios.
+ */
+export function runStressTests(
+  scenarios: PredictionOutput['scenarios'],
+  baseline: MonteCarloSummary
+): StressTestScenario[] {
+  if (scenarios.length === 0) return [];
+
+  const adverseShock = scenarios.map((sc) => ({
+    ...sc,
+    probability: sc.impact === 'high' ? Math.min(0.95, sc.probability * 1.35) : Math.min(0.95, sc.probability * 1.15),
+  }));
+  const mcAdverse = runMonteCarloSimulation(adverseShock, 1500, 4242);
+
+  const severeTailShock = scenarios.map((sc) => ({
+    ...sc,
+    impact: (sc.impact === 'medium' ? 'high' : sc.impact) as 'low' | 'medium' | 'high',
+    probability: Math.min(0.95, sc.probability + 0.15),
+  }));
+  const mcTail = runMonteCarloSimulation(severeTailShock, 1500, 5252);
+
+  const mitigationCounterfactual = scenarios.map((sc) => ({
+    ...sc,
+    probability: sc.impact === 'high' ? Math.max(0.05, sc.probability * 0.6) : sc.probability * 0.8,
+  }));
+  const mcMitigated = runMonteCarloSimulation(mitigationCounterfactual, 1500, 6262);
+
+  return [
+    {
+      name: 'Adverse Probability Surge (+35% high-impact)',
+      shockDescription: 'High-impact failure probabilities increase by 35% relative to baseline.',
+      stressedMeanExposure: mcAdverse.meanRiskExposure,
+      stressedVaR95: mcAdverse.valueAtRisk95,
+      deltaOverBaseline: Number((mcAdverse.meanRiskExposure - baseline.meanRiskExposure).toFixed(4)),
+    },
+    {
+      name: 'Compound Tail Escalation (+15pp & impact upgrade)',
+      shockDescription: 'Simultaneous severity escalation and correlated +15pp probability shift.',
+      stressedMeanExposure: mcTail.meanRiskExposure,
+      stressedVaR95: mcTail.valueAtRisk95,
+      deltaOverBaseline: Number((mcTail.meanRiskExposure - baseline.meanRiskExposure).toFixed(4)),
+    },
+    {
+      name: 'Counterfactual: Active Mitigation (-40% high-impact)',
+      shockDescription: 'What-if intervention deploying safeguards that cut high-impact odds by 40%.',
+      stressedMeanExposure: mcMitigated.meanRiskExposure,
+      stressedVaR95: mcMitigated.valueAtRisk95,
+      deltaOverBaseline: Number((mcMitigated.meanRiskExposure - baseline.meanRiskExposure).toFixed(4)),
+    },
+  ];
+}
+
+/**
+ * Deterministic multi-agent contagion / adoption simulation with tipping-point tracking.
+ */
+export function runAgentBasedSimulation(input: {
+  agentsCount?: number;
+  steps?: number;
+  initialActiveRate?: number;
+  contagionRate?: number;
+  recoveryRate?: number;
+  seed?: number;
+} = {}): AgentSimulationSummary {
+  const agentsCount = Math.min(500, Math.max(20, Math.round(input.agentsCount ?? 100)));
+  const steps = Math.min(60, Math.max(5, Math.round(input.steps ?? 20)));
+  const initialActive = Math.min(0.8, Math.max(0.02, input.initialActiveRate ?? 0.12));
+  const contagion = Math.min(0.9, Math.max(0.05, input.contagionRate ?? 0.32));
+  const recovery = Math.min(0.8, Math.max(0.02, input.recoveryRate ?? 0.14));
+
+  const ensembleRuns: number[] = [];
+  let peakRate = 0;
+  let firstTippingStep: number | null = null;
+  const rng = createRng(input.seed ?? 9001);
+
+  for (let run = 0; run < 12; run++) {
+    const active = Array.from({ length: agentsCount }, () => rng() < initialActive);
+    for (let step = 1; step <= steps; step++) {
+      const currentRate = active.filter(Boolean).length / agentsCount;
+      if (currentRate > peakRate) peakRate = currentRate;
+      if (firstTippingStep === null && currentRate >= 0.5) {
+        firstTippingStep = step;
+      }
+
+      const next = [...active];
+      for (let i = 0; i < agentsCount; i++) {
+        if (active[i]) {
+          if (rng() < recovery) next[i] = false;
+        } else {
+          // Coupled interaction hazard proportional to global active fraction
+          if (rng() < contagion * currentRate) next[i] = true;
+        }
+      }
+      for (let i = 0; i < agentsCount; i++) active[i] = next[i];
+    }
+    ensembleRuns.push(active.filter(Boolean).length / agentsCount);
+  }
+
+  ensembleRuns.sort((a, b) => a - b);
+  const meanFinal = ensembleRuns.reduce((a, b) => a + b, 0) / ensembleRuns.length;
+
+  return {
+    agentsCount,
+    steps,
+    finalAdoptionOrActiveRate: Number(meanFinal.toFixed(4)),
+    peakContagionOrLoadRate: Number(peakRate.toFixed(4)),
+    tippingPointReachedStep: firstTippingStep,
+    p10Rate: Number(ensembleRuns[Math.floor(0.1 * ensembleRuns.length)].toFixed(4)),
+    p90Rate: Number(ensembleRuns[Math.min(ensembleRuns.length - 1, Math.floor(0.9 * ensembleRuns.length))].toFixed(4)),
+  };
+}
+
+/**
+ * Detects calibration / accuracy drift comparing recent resolved forecasts vs historical baseline.
+ */
+export function detectForecastDrift(forecasts: ForecastRecord[]): ForecastDriftReport {
+  const resolved = forecasts
+    .filter((f) => f.resolved && typeof f.brierScore === 'number')
+    .sort((a, b) => new Date(a.resolvedAt ?? a.createdAt).getTime() - new Date(b.resolvedAt ?? b.createdAt).getTime());
+
+  if (resolved.length < 4) {
+    return {
+      status: 'insufficient_data',
+      recentBrier: null,
+      baselineBrier: null,
+      brierShift: null,
+      recalibrationRecommended: false,
+      note: 'At least 4 resolved forecasts are required to evaluate drift.',
+    };
+  }
+
+  const split = Math.max(2, Math.floor(resolved.length / 2));
+  const baselineSlice = resolved.slice(0, split);
+  const recentSlice = resolved.slice(split);
+
+  const baselineBrier =
+    baselineSlice.reduce((s, f) => s + (f.brierScore ?? 0), 0) / baselineSlice.length;
+  const recentBrier =
+    recentSlice.reduce((s, f) => s + (f.brierScore ?? 0), 0) / recentSlice.length;
+  const shift = recentBrier - baselineBrier;
+
+  const status: ForecastDriftReport['status'] =
+    shift >= 0.08 ? 'drift_detected' : shift >= 0.03 ? 'warning' : 'stable';
+
+  return {
+    status,
+    recentBrier: Number(recentBrier.toFixed(4)),
+    baselineBrier: Number(baselineBrier.toFixed(4)),
+    brierShift: Number(shift.toFixed(4)),
+    recalibrationRecommended: status !== 'stable',
+    note:
+      status === 'drift_detected'
+        ? `Recent Brier error (${recentBrier.toFixed(3)}) degraded by +${shift.toFixed(3)} vs baseline; trigger recalibration.`
+        : status === 'warning'
+          ? `Mild Brier upward shift (+${shift.toFixed(3)}); monitor out-of-sample error.`
+          : `Calibration stable (shift ${shift >= 0 ? '+' : ''}${shift.toFixed(3)}).`,
+  };
+}
+
+function extractBayesianSignalsFromPayload(payload?: Record<string, unknown>): {
+  prior?: number;
+  signals?: BayesianSignal[];
+} {
+  if (!payload) return {};
+  const prior =
+    typeof payload.priorProbability === 'number' &&
+    payload.priorProbability > 0 &&
+    payload.priorProbability < 1
+      ? payload.priorProbability
+      : undefined;
+
+  const rawSignals = Array.isArray(payload.evidenceSignals) ? payload.evidenceSignals : undefined;
+  const signals = rawSignals
+    ?.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+    .filter(
+      (s) =>
+        typeof s.label === 'string' &&
+        typeof s.likelihoodGivenTrue === 'number' &&
+        typeof s.likelihoodGivenFalse === 'number'
+    )
+    .map((s) => ({
+      label: String(s.label),
+      likelihoodGivenTrue: Number(s.likelihoodGivenTrue),
+      likelihoodGivenFalse: Number(s.likelihoodGivenFalse),
+    }));
+
+  return { prior, signals: signals && signals.length > 0 ? signals : undefined };
+}
+
+/**
+ * Engine 3 — GENESIS ORACLE SUPREME (Ensemble Prediction, Simulation, Causal & Calibration Engine):
+ * Combines LLM scenario synthesis, Beta Monte Carlo VaR/CVaR + stress testing,
+ * agent-based modeling, OLS+Holt time-series, ACF seasonality, missing-data imputation,
+ * Welch hypothesis testing, sequential Bayesian inference, and Brier/LogLoss/ECE drift calibration.
+ */
+export class PredictionModule implements BrainSubmodule {
+  readonly kind: SubmoduleKind = 'prediction';
+  readonly name = 'Prediction (GENESIS Oracle)';
+  readonly description =
+    'Ensemble Monte Carlo VaR/CVaR, OLS+Holt time-series, anomaly detection, sequential Bayesian inference, and ECE calibration.';
+  readonly version = '3.0.0';
+  enabled = true;
+
+  private readonly store: ForecastStore;
+  private forecasts: ForecastRecord[];
+  private forecastsGenerated = 0;
+
+  constructor(options: { store?: ForecastStore } = {}) {
+    this.store = options.store ?? new InMemoryForecastStore();
+    this.forecasts = this.store.list();
+  }
+
+  recordForecast(input: {
+    taskId?: string;
+    statement: string;
+    predictedProbability: number;
+    rawProbability?: number;
+    confidenceInterval: [number, number];
+  }): ForecastRecord {
+    const rec: ForecastRecord = {
+      id: `frc_${randomUUID().slice(0, 8)}`,
+      taskId: input.taskId,
+      statement: input.statement,
+      predictedProbability: Math.min(1, Math.max(0, input.predictedProbability)),
+      rawProbability: input.rawProbability,
+      confidenceInterval: input.confidenceInterval,
+      createdAt: new Date().toISOString(),
+      resolved: false,
+    };
+    this.forecasts.unshift(rec);
+    if (this.forecasts.length > 200) {
+      this.forecasts.length = 200;
+    }
+    this.store.saveAll(this.forecasts);
+    return rec;
+  }
+
+  resolveOutcome(id: string, actualOccurred: boolean): ForecastRecord | null {
+    const target = this.forecasts.find((f) => f.id === id);
+    if (!target) return null;
+    target.resolved = true;
+    target.actualOccurred = actualOccurred;
+    target.resolvedAt = new Date().toISOString();
+    const y = actualOccurred ? 1 : 0;
+    const p = Math.min(0.999, Math.max(0.001, target.predictedProbability));
+    target.brierScore = Number(Math.pow(target.predictedProbability - y, 2).toFixed(4));
+    target.logLoss = Number((-(y * Math.log(p) + (1 - y) * Math.log(1 - p))).toFixed(4));
+    this.store.saveAll(this.forecasts);
+    return target;
+  }
+
+  listForecasts(limit = 50): ForecastRecord[] {
+    return this.forecasts.slice(0, limit);
+  }
+
+  getCalibrationStats(): OracleCalibrationStats {
+    const accuracyTrend = analyzeHistoricalAccuracyTrend(this.forecasts);
+    const resolved = this.forecasts.filter((f) => f.resolved && typeof f.brierScore === 'number');
+    if (resolved.length === 0) {
+      return {
+        totalForecasts: this.forecasts.length,
+        resolvedCount: 0,
+        meanBrierScore: null,
+        meanLogLoss: null,
+        expectedCalibrationError: null,
+        calibrationBias: 'insufficient_data',
+        calibrationStatus: 'uncalibrated_no_outcomes',
+        bins: [],
+        accuracyTrend,
+      };
+    }
+
+    const meanBrier =
+      resolved.reduce((acc, f) => acc + (f.brierScore ?? 0), 0) / resolved.length;
+    const meanLogLossVal =
+      resolved.reduce((acc, f) => {
+        if (typeof f.logLoss === 'number') return acc + f.logLoss;
+        const y = f.actualOccurred ? 1 : 0;
+        const p = Math.min(0.999, Math.max(0.001, f.predictedProbability));
+        return acc - (y * Math.log(p) + (1 - y) * Math.log(1 - p));
+      }, 0) / resolved.length;
+
+    // 5-bin Expected Calibration Error (ECE) & bias detection
+    const ranges: Array<{ label: string; min: number; max: number }> = [
+      { label: '0-20%', min: 0, max: 0.2 },
+      { label: '20-40%', min: 0.2, max: 0.4 },
+      { label: '40-60%', min: 0.4, max: 0.6 },
+      { label: '60-80%', min: 0.6, max: 0.8 },
+      { label: '80-100%', min: 0.8, max: 1.01 },
+    ];
+
+    const bins: CalibrationBin[] = [];
+    let eceSum = 0;
+    let signedConfidenceError = 0;
+
+    for (const r of ranges) {
+      const bucket = resolved.filter(
+        (f) => f.predictedProbability >= r.min && f.predictedProbability < r.max
+      );
+      if (bucket.length === 0) continue;
+      const avgPred =
+        bucket.reduce((acc, f) => acc + f.predictedProbability, 0) / bucket.length;
+      const empRate =
+        bucket.reduce((acc, f) => acc + (f.actualOccurred ? 1 : 0), 0) / bucket.length;
+      eceSum += (bucket.length / resolved.length) * Math.abs(avgPred - empRate);
+      // Extremeness relative to 0.5 vs outcome rate
+      signedConfidenceError +=
+        bucket.length *
+        (Math.abs(avgPred - 0.5) - Math.abs(empRate - 0.5));
+
+      bins.push({
+        range: r.label,
+        count: bucket.length,
+        avgPredicted: Number(avgPred.toFixed(3)),
+        empiricalRate: Number(empRate.toFixed(3)),
+      });
+    }
+
+    const avgSignedBias = signedConfidenceError / resolved.length;
+    const calibrationBias: OracleCalibrationStats['calibrationBias'] =
+      resolved.length < 3
+        ? 'insufficient_data'
+        : avgSignedBias > 0.08
+          ? 'overconfident'
+          : avgSignedBias < -0.08
+            ? 'underconfident'
+            : 'balanced';
+
+    return {
+      totalForecasts: this.forecasts.length,
+      resolvedCount: resolved.length,
+      meanBrierScore: Number(meanBrier.toFixed(4)),
+      meanLogLoss: Number(meanLogLossVal.toFixed(4)),
+      expectedCalibrationError: Number(eceSum.toFixed(4)),
+      calibrationBias,
+      calibrationStatus: meanBrier <= 0.22 ? 'well_calibrated' : 'needs_recalibration',
+      bins,
+      accuracyTrend,
+    };
+  }
+
+  async execute(context: SubmoduleContext): Promise<SubmoduleResult> {
+    const start = Date.now();
+    const { task, runtime, model, thinkingMode } = context;
+
+    const { cleanSeries: payloadSeries, rawSeries } = extractNumericSeriesFromPayload(task.payload);
+    const dataQuality = rawSeries ? validateAndImputeSeries(rawSeries).quality : undefined;
+    const timeSeriesTrend = payloadSeries ? analyzeTimeSeries(payloadSeries) : undefined;
+    const seasonality = payloadSeries ? detectSeasonalityAcf(payloadSeries) : undefined;
+    const bayesianInput = extractBayesianSignalsFromPayload(task.payload);
+    const bayesianTrace =
+      bayesianInput.prior !== undefined && bayesianInput.signals
+        ? bayesianSequentialUpdate(bayesianInput.prior, bayesianInput.signals)
+        : undefined;
+
+    let hypothesisTest: StatisticalHypothesisTest | undefined;
+    if (
+      task.payload &&
+      Array.isArray(task.payload.sampleA) &&
+      task.payload.sampleA.length >= 2 &&
+      (Array.isArray(task.payload.sampleB) || typeof task.payload.nullMean === 'number')
+    ) {
+      try {
+        hypothesisTest = runHypothesisTest(
+          task.payload.sampleA as number[],
+          Array.isArray(task.payload.sampleB)
+            ? (task.payload.sampleB as number[])
+            : (task.payload.nullMean as number)
+        );
+      } catch {
+        // Invalid sample lengths safely skipped
+      }
+    }
+
+    const calibration = this.getCalibrationStats();
+    const driftReport = detectForecastDrift(this.forecasts);
+
+    const prompt = [
+      `Original Intent: ${task.intent}`,
+      context.reasoning
+        ? `Proposed Conclusion:\n${context.reasoning.conclusion}\n\nProposed Actions:\n${JSON.stringify(
+            context.reasoning.recommendedActions
+          )}`
+        : 'Reasoning summary unavailable; forecast directly from intent and payload.',
+      task.payload && Object.keys(task.payload).length > 0
+        ? `Context Payload: ${JSON.stringify(task.payload)}`
+        : '',
+      timeSeriesTrend
+        ? `Ensemble Time-Series Signal Detected: ${JSON.stringify(timeSeriesTrend)}`
+        : '',
+      seasonality?.detected
+        ? `Seasonality Detected: period=${seasonality.dominantPeriod}, ACF=${seasonality.autocorrelationStrength}`
+        : '',
+      bayesianTrace
+        ? `Sequential Bayesian Posterior Signal: prior=${bayesianTrace.prior} -> posterior=${bayesianTrace.posterior}`
+        : '',
+      calibration.meanBrierScore !== null
+        ? `Historical Oracle Calibration: Brier=${calibration.meanBrierScore}, LogLoss=${calibration.meanLogLoss}, ECE=${calibration.expectedCalibrationError}, Bias=${calibration.calibrationBias}, Drift=${driftReport.status}`
+        : '',
+      context.phoenixRecovery
+        ? `Phoenix Recovery Readiness Context: ${context.phoenixRecovery.categoryDetected}/${context.phoenixRecovery.scenarioDetected}, ${context.phoenixRecovery.availableMethods.length} remaining method(s), ${context.phoenixRecovery.estimatedSuccessProbabilityNote}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const raw = await runtime.llm.generateJson<Record<string, unknown>>(prompt, PREDICTION_SCHEMA, {
+      model,
+      thinkingMode: thinkingMode === 'xhigh' || thinkingMode === 'high' ? 'balanced' : thinkingMode,
+      systemInstruction:
+        'You are GENESIS ORACLE v3, the ensemble probabilistic forecasting and decision-theoretic simulation subsystem. Generate 2 to 4 calibrated future scenarios with realistic probabilities, observable leading indicators, execution failure modes, and high-leverage mitigations. Never present uncertain future events as guaranteed certainties.',
+    });
+
+    const scenarios: PredictionOutput['scenarios'] = Array.isArray(raw.scenarios)
+      ? raw.scenarios
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          .slice(0, 4)
+          .map((s) => {
+            const rawProb =
+              typeof s.probability === 'number' && Number.isFinite(s.probability)
+                ? Math.min(1, Math.max(0, s.probability))
+                : 0.5;
+            const calibratedProb = calibrateProbability(rawProb, calibration);
+            const impact = (s.impact === 'low' || s.impact === 'medium' || s.impact === 'high'
+              ? s.impact
+              : 'medium') as 'low' | 'medium' | 'high';
+            const expectedImpactScore = Number(
+              (calibratedProb * IMPACT_WEIGHT[impact]).toFixed(4)
+            );
+            return {
+              outcome: typeof s.outcome === 'string' ? s.outcome : 'Unspecified outcome',
+              probability: calibratedProb,
+              rawProbability: rawProb,
+              impact,
+              expectedImpactScore,
+              leadingIndicator:
+                typeof s.leadingIndicator === 'string' && s.leadingIndicator.trim()
+                  ? s.leadingIndicator.trim()
+                  : 'Track real-time latency, error rate, and saturation alerts.',
+              mitigation: typeof s.mitigation === 'string' ? s.mitigation : 'Monitor execution metrics.',
+            };
+          })
+          .sort((a, b) => (b.expectedImpactScore ?? 0) - (a.expectedImpactScore ?? 0))
+      : [];
+
+    const overallConfidence =
+      typeof raw.overallConfidence === 'number' && Number.isFinite(raw.overallConfidence)
+        ? Math.min(1, Math.max(0, raw.overallConfidence))
+        : 0.8;
+
+    const monteCarlo = runMonteCarloSimulation(scenarios, 3000, Date.now() & 0xffff);
+    const stressTests = runStressTests(scenarios, monteCarlo);
+    const agentSimulation =
+      task.payload?.agentSimConfig && typeof task.payload.agentSimConfig === 'object'
+        ? runAgentBasedSimulation(task.payload.agentSimConfig as Record<string, number>)
+        : undefined;
+
+    const forecastIds: string[] = [];
+    if (scenarios.length > 0) {
+      const lead = scenarios[0];
+      const halfWidth = Math.max(0.05, monteCarlo.stdDev);
+      const saved = this.recordForecast({
+        taskId: task.id,
+        statement: lead.outcome,
+        predictedProbability: lead.probability,
+        rawProbability: lead.rawProbability,
+        confidenceInterval: [
+          Number(Math.max(0, lead.probability - halfWidth).toFixed(3)),
+          Number(Math.min(1, lead.probability + halfWidth).toFixed(3)),
+        ],
+      });
+      forecastIds.push(saved.id);
+    }
+
+    const topDriver = monteCarlo.sensitivityDrivers[0];
+    const influentialVariables = Array.from(
+      new Set([
+        ...monteCarlo.sensitivityDrivers.map((d) => d.outcome),
+        ...(context.reasoning?.causalGraph?.rootCauses ?? []),
+      ])
+    ).slice(0, 6);
+
+    const assumptions = [
+      ...(context.reasoning?.tradeoffs ?? []).slice(0, 4),
+      'Beta parameter uncertainty modeled with effective concentration kappa=18.',
+    ];
+    const relevantEvidence = [
+      ...(context.reasoning?.evidence ?? []).slice(0, 4),
+      ...(timeSeriesTrend ? [`Historical numeric series (${timeSeriesTrend.observations} obs, R²=${timeSeriesTrend.rSquared}).`] : []),
+      ...(bayesianTrace ? [`Sequential Bayesian update (${bayesianTrace.steps.length} signal(s), LR=${bayesianTrace.likelihoodRatioProduct}).`] : []),
+      ...(hypothesisTest ? [hypothesisTest.interpretation] : []),
+    ];
+    const uncertainties = [
+      ...(context.reasoning?.unknowns ?? []).slice(0, 4),
+      ...(driftReport.recalibrationRecommended ? [driftReport.note] : []),
+      'Model confidence does not guarantee future realization; monitor leading indicators.',
+    ];
+
+    const prediction: PredictionOutput = {
+      scenarios,
+      risks: Array.isArray(raw.risks)
+        ? raw.risks.filter((r): r is string => typeof r === 'string').slice(0, 6)
+        : [],
+      recommendedNextStep:
+        typeof raw.recommendedNextStep === 'string'
+          ? raw.recommendedNextStep
+          : 'Validate output against host application constraints.',
+      overallConfidence,
+      epistemicNote:
+        `Probabilistic ensemble forecast across ${monteCarlo.trials.toLocaleString()} Beta-perturbed Monte Carlo trials` +
+        (topDriver
+          ? ` (primary variance driver: ${Math.round(topDriver.varianceContribution * 100)}% from "${topDriver.outcome.slice(0, 60)}")`
+          : '') +
+        '; never treat a forecast as certain solely from high model confidence.',
+      horizon:
+        typeof task.payload?.horizon === 'string'
+          ? task.payload.horizon
+          : timeSeriesTrend
+            ? `Steps t+1..t+5 (${timeSeriesTrend.observations} historical obs)`
+            : 'Near-to-medium operational horizon',
+      assumptions,
+      relevantEvidence,
+      influentialVariables,
+      uncertainties,
+      monteCarlo,
+      timeSeriesTrend,
+      seasonality,
+      dataQuality,
+      bayesianTrace,
+      hypothesisTest,
+      stressTests,
+      agentSimulation,
+      driftReport,
+      forecastIds,
+    };
+
+    context.prediction = prediction;
+    this.forecastsGenerated += 1;
+
+    return {
+      module: this.kind,
+      cycle: context.cycle,
+      status: 'completed',
+      summary: `Cycle ${context.cycle}: Oracle ran ${monteCarlo.trials} Beta Monte Carlo trials (P50=${monteCarlo.p50}, VaR95=${monteCarlo.valueAtRisk95}, CVaR95=${monteCarlo.conditionalVaR95}${
+        timeSeriesTrend ? `, R²=${timeSeriesTrend.rSquared}, ${timeSeriesTrend.anomalies.length} anomaly(s)` : ''
+      }${seasonality?.detected ? `, period=${seasonality.dominantPeriod}` : ''}).`,
+      data: { ...prediction },
+      durationMs: Date.now() - start,
+      confidence: overallConfidence,
+    };
+  }
+
+  getState(): Record<string, unknown> {
+    return {
+      forecastsGenerated: this.forecastsGenerated,
+      calibration: this.getCalibrationStats(),
+    };
+  }
+
+  reset(): void {
+    this.forecastsGenerated = 0;
+  }
+}
