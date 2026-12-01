@@ -3358,3 +3358,30 @@ test('ordinary assistant requests skip the Oracle LLM stage while forecast reque
   assert.equal(forecastOracleStage.status, 'completed');
   assert.ok(forecast.oracleDetails);
 });
+
+
+test('empty GENESIS memory scopes do not call the external embedding model', async () => {
+  const mock = createMockLlm();
+  let embedCalls = 0;
+  const originalEmbed = mock.embed.bind(mock);
+  mock.embed = async (text: string) => {
+    embedCalls += 1;
+    return originalEmbed(text);
+  };
+
+  const genesis = createGenesisHostIntegration({ llm: mock });
+  const result = await genesis.processTask({
+    intent: 'Say hello in one sentence.',
+    role: 'developer',
+    mode: 'fast',
+    targetModules: ['memory'],
+    maxRefinementCycles: 1,
+    verifyIndependently: false,
+    payload: { optOutMemory: true },
+  });
+
+  const memoryStage = result.trace.find((stage) => stage.module === 'memory');
+  assert.ok(memoryStage);
+  assert.equal(memoryStage.status, 'completed');
+  assert.equal(embedCalls, 0);
+});
