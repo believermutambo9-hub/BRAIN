@@ -457,6 +457,7 @@ export class HybridLLMProvider implements LLMProvider {
   private readonly gemini: GeminiProvider;
   private readonly localOpenSource: LocalOpenSourceProvider;
   private readonly localCore: LocalGenesisProvider;
+  private readonly requireLiveModel: boolean;
   private lastBackendUsed: ProviderBackendKind = 'genesis-local-core';
 
   constructor(options?: {
@@ -464,7 +465,9 @@ export class HybridLLMProvider implements LLMProvider {
     defaultModel?: BrainModel;
     localLlmUrl?: string;
     localLlmModel?: string;
+    requireLiveModel?: boolean;
   }) {
+    this.requireLiveModel = options?.requireLiveModel === true;
     this.gemini = new GeminiProvider({
       apiKey: options?.geminiApiKey,
       defaultModel: options?.defaultModel,
@@ -535,6 +538,17 @@ export class HybridLLMProvider implements LLMProvider {
     options: LLMGenerateOptions = {},
     preferred: 'auto' | 'local_only' | 'open_source_llm' | 'gemini' = 'auto'
   ): Promise<{ text: string; backend: ProviderBackendKind }> {
+    // Production Zed requests must never be answered by the deterministic fallback
+    // when the configured live model is unavailable or rejects the request.
+    if (this.requireLiveModel) {
+      if (!this.hasGeminiKey()) {
+        throw new Error('GENESIS requires GEMINI_API_KEY for production language inference.');
+      }
+      const text = await this.gemini.generateText(prompt, options);
+      this.lastBackendUsed = 'google-genai';
+      return { text, backend: 'google-genai' };
+    }
+
     if (preferred === 'gemini' || (preferred === 'auto' && this.hasGeminiKey())) {
       try {
         const text = await this.gemini.generateText(prompt, options);
@@ -573,6 +587,17 @@ export class HybridLLMProvider implements LLMProvider {
     schema: Record<string, unknown>,
     options: LLMGenerateOptions = {}
   ): Promise<T> {
+    // Keep structured predictions and decisions on the same live backend in
+    // production; do not silently manufacture JSON from the local core.
+    if (this.requireLiveModel) {
+      if (!this.hasGeminiKey()) {
+        throw new Error('GENESIS requires GEMINI_API_KEY for production structured inference.');
+      }
+      const res = await this.gemini.generateJson<T>(prompt, schema, options);
+      this.lastBackendUsed = 'google-genai';
+      return res;
+    }
+
     if (this.hasGeminiKey()) {
       try {
         const res = await this.gemini.generateJson<T>(prompt, schema, options);
