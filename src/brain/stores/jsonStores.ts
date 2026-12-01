@@ -157,12 +157,15 @@ export class JsonFileMemoryStore implements MemoryStore {
 
   query(
     queryText: string,
-    options: { limit?: number; sessionId?: string; queryEmbedding?: number[] } = {}
+    options: { limit?: number; sessionId?: string; ownerUserId?: string; queryEmbedding?: number[] } = {}
   ): MemoryRecord[] {
     const limit = options.limit ?? 8;
     const queryTokens = tokenize(queryText);
 
     return this.records
+      .filter((rec) =>
+        options.ownerUserId ? rec.ownerUserId === options.ownerUserId : !rec.ownerUserId
+      )
       .map((rec) => ({
         rec,
         ...scoreMemoryRelevance(rec, queryTokens, options.queryEmbedding, options.sessionId),

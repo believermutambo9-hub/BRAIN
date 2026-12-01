@@ -53,7 +53,9 @@ import {
   type AdaptiveLearningOutput,
   type ApprovalRequest,
   type AuditLogEntry,
+  type AuthUserPublic,
   type BenchmarkReport,
+  type BrainModel,
   type BrainResult,
   type BrainTaskInput,
   type BulkAccountOperation,
@@ -96,9 +98,13 @@ import {
   type SubmoduleMetadata,
   type SubmoduleResult,
   type TelemetrySnapshot,
+  type ThinkingMode,
+  type UserUsageQuotaSnapshot,
   type YaraRuleSpec,
 } from './lib/brainClient.ts';
 import { ArchitectureView } from './components/ArchitectureView.tsx';
+import { AssistantView } from './components/AssistantView.tsx';
+import { BrainLinkView } from './components/BrainLinkView.tsx';
 import { IntegrationDocsView } from './components/IntegrationDocsView.tsx';
 import { MemoryEvolutionView } from './components/MemoryEvolutionView.tsx';
 import { RecoveryDashboardView } from './components/RecoveryDashboardView.tsx';
@@ -106,10 +112,10 @@ import { StudioMapsView } from './components/StudioMapsView.tsx';
 import { SubmoduleSidebar, type LiveModuleStatus } from './components/SubmoduleSidebar.tsx';
 import { WorkbenchView } from './components/WorkbenchView.tsx';
 
-type ActiveTab = 'workbench' | 'studio' | 'recovery' | 'architecture' | 'memory' | 'docs';
+type ActiveTab = 'assistant' | 'workbench' | 'studio' | 'recovery' | 'architecture' | 'memory' | 'docs';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('assistant');
   const [modules, setModules] = useState<SubmoduleMetadata[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilityDescriptor[]>([]);
   const [defaultPermissions, setDefaultPermissions] = useState<string[]>([]);
@@ -132,6 +138,14 @@ export default function App() {
   const [humanQuality, setHumanQuality] = useState<HumanSocialQualityMetrics | null>(null);
   const [recoveryOverview, setRecoveryOverview] = useState<PhoenixRecoveryOverview | null>(null);
   const [hasApiKeyConfigured, setHasApiKeyConfigured] = useState(true);
+  const [defaultModel, setDefaultModel] = useState<BrainModel>('gemini-4-hydrogen');
+  const [defaultThinkingMode, setDefaultThinkingMode] = useState<ThinkingMode>('high');
+  const [brainConnected, setBrainConnected] = useState(false);
+
+  // In-memory multi-user assistant auth session (never persisted to browser storage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUserPublic | null>(null);
+  const [authQuota, setAuthQuota] = useState<UserUsageQuotaSnapshot | null>(null);
 
   const [selectedModule, setSelectedModule] = useState<SubmoduleKind | null>(null);
   const [togglingKind, setTogglingKind] = useState<SubmoduleKind | null>(null);
@@ -173,6 +187,9 @@ export default function App() {
       setForecasts(oracleData.forecasts);
       setPendingApprovals(status.pendingApprovals);
       setHasApiKeyConfigured(status.hasApiKeyConfigured);
+      setDefaultModel(status.defaultModel);
+      setDefaultThinkingMode(status.defaultThinkingMode);
+      setBrainConnected(status.modules.length > 0);
       setMemories(memList);
       setEvolutionRules(evoData.rules);
       setSnapshots(evoData.snapshots);
@@ -186,6 +203,7 @@ export default function App() {
       setHumanQuality(humanData.quality);
       setRecoveryOverview(recoveryData);
     } catch (err) {
+      setBrainConnected(false);
       setErrorMessage(err instanceof Error ? err.message : 'Failed to reach Brain API.');
     }
   }, []);
@@ -657,6 +675,7 @@ export default function App() {
         <nav className="flex items-center gap-6 overflow-x-auto">
           {(
             [
+              { id: 'assistant', label: 'Assistant' },
               { id: 'workbench', label: 'Workbench' },
               { id: 'studio', label: 'Multimodal & Maps' },
               { id: 'recovery', label: 'Phoenix Recovery' },
@@ -703,6 +722,9 @@ export default function App() {
           liveStatuses={liveStatuses}
           latestTrace={latestTraceMap}
           togglingKind={togglingKind}
+          isConnected={brainConnected}
+          defaultModel={defaultModel}
+          telemetry={telemetry}
           onToggleModule={handleToggleModule}
           onSelectModule={(kind) => {
             setSelectedModule(kind);
@@ -713,118 +735,157 @@ export default function App() {
         />
 
         <main className="flex-1 min-w-0 flex justify-center">
-          {activeTab === 'workbench' && (
-            <WorkbenchView
-              modules={modules}
-              defaultPermissions={defaultPermissions}
-              selectedModule={selectedModule}
-              activeModule={activeModule}
-              liveStatuses={liveStatuses}
-              liveResults={liveResults}
-              liveCritiques={liveCritiques}
-              finalResult={finalResult}
-              pendingApprovals={pendingApprovals}
-              isRunning={isRunning}
-              errorMessage={errorMessage}
-              hasApiKeyConfigured={hasApiKeyConfigured}
-              intentInputRef={intentInputRef}
-              prefillTask={prefillTask}
-              onDispatch={handleDispatch}
-              onResolveApproval={handleResolveApproval}
-              onClearFilter={() => setSelectedModule(null)}
-            />
-          )}
+          <div className="flex-1 min-w-0 max-w-5xl flex flex-col">
+            <div className="px-6 lg:px-8 pt-6 lg:pt-8">
+              <BrainLinkView
+                modules={modules}
+                telemetry={telemetry}
+                defaultModel={defaultModel}
+                defaultThinkingMode={defaultThinkingMode}
+                hasApiKeyConfigured={hasApiKeyConfigured}
+                isConnected={brainConnected}
+                isRunning={isRunning}
+                activeModule={activeModule}
+                selectedModule={selectedModule}
+                liveStatuses={liveStatuses}
+                latestTrace={latestTraceMap}
+                finalResult={finalResult}
+                errorMessage={errorMessage}
+                togglingKind={togglingKind}
+                onSelectModule={(kind) => setSelectedModule(kind)}
+                onToggleModule={handleToggleModule}
+                onRefreshLink={loadAllState}
+                onOpenArchitecture={() => setActiveTab('architecture')}
+              />
+            </div>
 
-          {activeTab === 'studio' && (
-            <StudioMapsView
-              hasApiKeyConfigured={hasApiKeyConfigured}
-              onSendToWorkbench={(text) => {
-                setPrefillTask({ intent: text, key: Date.now() });
-                setActiveTab('workbench');
-                setTimeout(() => intentInputRef.current?.focus(), 60);
-              }}
-            />
-          )}
+            {activeTab === 'assistant' && (
+              <AssistantView
+                authToken={authToken}
+                authUser={authUser}
+                quota={authQuota}
+                onAuthChange={({ token, user, quota }) => {
+                  setAuthToken(token);
+                  setAuthUser(user);
+                  setAuthQuota(quota);
+                }}
+                onQuotaUpdate={(q) => setAuthQuota(q)}
+              />
+            )}
 
-          {activeTab === 'recovery' && (
-            <RecoveryDashboardView
-              overview={recoveryOverview}
-              pendingApprovals={pendingApprovals}
-              onRegisterAccount={handleRegisterRecoveryAccount}
-              onDeleteAccount={handleDeleteRecoveryAccount}
-              onBulkUpdateAccounts={handleBulkUpdateRecoveryAccounts}
-              onExportAccounts={handleExportRecoveryAccounts}
-              onExportEncryptedBackup={handleExportEncryptedRecoveryBackup}
-              onImportEncryptedBackup={handleImportEncryptedRecoveryBackup}
-              onStartCase={handleStartRecoveryCase}
-              onUpdateStep={handleUpdateRecoveryStep}
-              onConfirmOutcome={handleConfirmRecoveryOutcome}
-              onRequestCaseAction={handleRequestRecoveryCaseAction}
-              onResolveApproval={handleResolveApproval}
-              onApplyRetention={handleApplyRecoveryRetention}
-              onCheckExposure={handleCheckAccountExposure}
-            />
-          )}
+            {activeTab === 'workbench' && (
+              <WorkbenchView
+                modules={modules}
+                defaultPermissions={defaultPermissions}
+                selectedModule={selectedModule}
+                activeModule={activeModule}
+                liveStatuses={liveStatuses}
+                liveResults={liveResults}
+                liveCritiques={liveCritiques}
+                finalResult={finalResult}
+                pendingApprovals={pendingApprovals}
+                isRunning={isRunning}
+                errorMessage={errorMessage}
+                hasApiKeyConfigured={hasApiKeyConfigured}
+                intentInputRef={intentInputRef}
+                prefillTask={prefillTask}
+                onDispatch={handleDispatch}
+                onResolveApproval={handleResolveApproval}
+                onClearFilter={() => setSelectedModule(null)}
+              />
+            )}
 
-          {activeTab === 'architecture' && (
-            <ArchitectureView
-              modules={modules}
-              capabilities={capabilities}
-              telemetry={telemetry}
-              modelPerformance={modelPerformance}
-              calibration={calibration}
-              onSelectInWorkbench={(kind) => {
-                setSelectedModule(kind);
-                setActiveTab('workbench');
-              }}
-              onRegisterCapability={handleRegisterCapability}
-            />
-          )}
+            {activeTab === 'studio' && (
+              <StudioMapsView
+                hasApiKeyConfigured={hasApiKeyConfigured}
+                onSendToWorkbench={(text) => {
+                  setPrefillTask({ intent: text, key: Date.now() });
+                  setActiveTab('workbench');
+                  setTimeout(() => intentInputRef.current?.focus(), 60);
+                }}
+              />
+            )}
 
-          {activeTab === 'memory' && (
-            <MemoryEvolutionView
-              memories={memories}
-              evolutionRules={evolutionRules}
-              snapshots={snapshots}
-              lastBenchmark={lastBenchmark}
-              pendingApprovals={pendingApprovals}
-              auditLogs={auditLogs}
-              forecasts={forecasts}
-              calibration={calibration}
-              tools={tools}
-              learningProposals={learningProposals}
-              learningFeedback={learningFeedback}
-              learningSummary={learningSummary}
-              cyberOverview={cyberOverview}
-              humanProfile={humanProfile}
-              humanQuality={humanQuality}
-              onAddMemory={handleAddMemory}
-              onPruneMemories={handlePruneMemories}
-              onDeleteMemory={handleDeleteMemory}
-              onDeleteRule={handleDeleteRule}
-              onCreateSnapshot={handleCreateSnapshot}
-              onRollbackSnapshot={handleRollbackSnapshot}
-              onRunBenchmarks={handleRunBenchmarks}
-              onResolveApproval={handleResolveApproval}
-              onResolveForecast={handleResolveForecast}
-              onRunQuantitativeOracle={handleRunQuantitativeOracle}
-              onRegisterTool={handleRegisterTool}
-              onSubmitLearningFeedback={handleSubmitLearningFeedback}
-              onReviewLearningProposal={handleReviewLearningProposal}
-              onRunCyberAssessment={handleRunCyberAssessment}
-              onRegisterCyberScope={handleRegisterCyberScope}
-              onRegisterCyberIoc={handleRegisterCyberIoc}
-              onRunCyberPurpleTeam={handleRunCyberPurpleTeam}
-              onRegisterCyberYaraRule={handleRegisterCyberYaraRule}
-              onSetCyberEmergencyStop={handleSetCyberEmergencyStop}
-              onUpdateHumanProfile={handleUpdateHumanProfile}
-              onDeleteHumanProfile={handleDeleteHumanProfile}
-              onRecordHumanFeedback={handleRecordHumanFeedback}
-              onResetAll={handleResetAll}
-            />
-          )}
+            {activeTab === 'recovery' && (
+              <RecoveryDashboardView
+                overview={recoveryOverview}
+                pendingApprovals={pendingApprovals}
+                onRegisterAccount={handleRegisterRecoveryAccount}
+                onDeleteAccount={handleDeleteRecoveryAccount}
+                onBulkUpdateAccounts={handleBulkUpdateRecoveryAccounts}
+                onExportAccounts={handleExportRecoveryAccounts}
+                onExportEncryptedBackup={handleExportEncryptedRecoveryBackup}
+                onImportEncryptedBackup={handleImportEncryptedRecoveryBackup}
+                onStartCase={handleStartRecoveryCase}
+                onUpdateStep={handleUpdateRecoveryStep}
+                onConfirmOutcome={handleConfirmRecoveryOutcome}
+                onRequestCaseAction={handleRequestRecoveryCaseAction}
+                onResolveApproval={handleResolveApproval}
+                onApplyRetention={handleApplyRecoveryRetention}
+                onCheckExposure={handleCheckAccountExposure}
+              />
+            )}
 
-          {activeTab === 'docs' && <IntegrationDocsView latestResult={finalResult} />}
+            {activeTab === 'architecture' && (
+              <ArchitectureView
+                modules={modules}
+                capabilities={capabilities}
+                telemetry={telemetry}
+                modelPerformance={modelPerformance}
+                calibration={calibration}
+                onSelectInWorkbench={(kind) => {
+                  setSelectedModule(kind);
+                  setActiveTab('workbench');
+                }}
+                onRegisterCapability={handleRegisterCapability}
+              />
+            )}
+
+            {activeTab === 'memory' && (
+              <MemoryEvolutionView
+                memories={memories}
+                evolutionRules={evolutionRules}
+                snapshots={snapshots}
+                lastBenchmark={lastBenchmark}
+                pendingApprovals={pendingApprovals}
+                auditLogs={auditLogs}
+                forecasts={forecasts}
+                calibration={calibration}
+                tools={tools}
+                learningProposals={learningProposals}
+                learningFeedback={learningFeedback}
+                learningSummary={learningSummary}
+                cyberOverview={cyberOverview}
+                humanProfile={humanProfile}
+                humanQuality={humanQuality}
+                onAddMemory={handleAddMemory}
+                onPruneMemories={handlePruneMemories}
+                onDeleteMemory={handleDeleteMemory}
+                onDeleteRule={handleDeleteRule}
+                onCreateSnapshot={handleCreateSnapshot}
+                onRollbackSnapshot={handleRollbackSnapshot}
+                onRunBenchmarks={handleRunBenchmarks}
+                onResolveApproval={handleResolveApproval}
+                onResolveForecast={handleResolveForecast}
+                onRunQuantitativeOracle={handleRunQuantitativeOracle}
+                onRegisterTool={handleRegisterTool}
+                onSubmitLearningFeedback={handleSubmitLearningFeedback}
+                onReviewLearningProposal={handleReviewLearningProposal}
+                onRunCyberAssessment={handleRunCyberAssessment}
+                onRegisterCyberScope={handleRegisterCyberScope}
+                onRegisterCyberIoc={handleRegisterCyberIoc}
+                onRunCyberPurpleTeam={handleRunCyberPurpleTeam}
+                onRegisterCyberYaraRule={handleRegisterCyberYaraRule}
+                onSetCyberEmergencyStop={handleSetCyberEmergencyStop}
+                onUpdateHumanProfile={handleUpdateHumanProfile}
+                onDeleteHumanProfile={handleDeleteHumanProfile}
+                onRecordHumanFeedback={handleRecordHumanFeedback}
+                onResetAll={handleResetAll}
+              />
+            )}
+
+            {activeTab === 'docs' && <IntegrationDocsView latestResult={finalResult} />}
+          </div>
         </main>
       </div>
     </div>

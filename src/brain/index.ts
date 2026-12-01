@@ -12,7 +12,26 @@ export {
   type DefaultBrainOptions,
 } from './presets.ts';
 export { GeminiProvider, type GeminiProviderConfig } from './llm/geminiProvider.ts';
+export {
+  HybridLLMProvider,
+  LocalGenesisProvider,
+  LocalOpenSourceProvider,
+} from './llm/localProvider.ts';
 export { MODEL_CATALOG, ModelRouter, type ModelSpec } from './llm/modelRouter.ts';
+export {
+  AuthService,
+  UserConversationStore,
+  UserUsageQuotaTracker,
+} from './auth.ts';
+export {
+  createAssistantActionTools,
+  IntegrationRegistry,
+  type ExternalIntegrationPlugin,
+} from './integrations.ts';
+export {
+  classifyAssistantIntent,
+  GenesisAssistantService,
+} from './assistant.ts';
 export { TelemetryMonitor } from './telemetry.ts';
 export { VerificationEngine } from './verification.ts';
 export {
@@ -164,12 +183,20 @@ export type {
   AdaptiveLearningOutput,
   AgentSimulationSummary,
   ApprovalRequest,
+  AssistantArtifact,
+  AssistantConversation,
+  AssistantExecutedAction,
+  AssistantMessage,
+  AssistantRequestInput,
+  AssistantRouteKind,
+  AssistantTurnResponse,
   AttackPathEdge,
   AttackPathGraph,
   AttackPathNode,
   AudioTranscriptionResult,
   AuditLogEntry,
   AuthorizedScope,
+  AuthUserPublic,
   BayesianSignal,
   BayesianUpdateTrace,
   BehaviorPatternHypothesis,
@@ -220,6 +247,7 @@ export type {
   EpistemicStatus,
   EvolutionRecord,
   EvolutionSnapshot,
+  ExternalConnectorId,
   FeedbackRecord,
   ForecastDriftReport,
   ForecastingModelId,
@@ -238,6 +266,7 @@ export type {
   ImageAspectRatio,
   ImageGenerationResult,
   ImageResolutionSize,
+  IntegrationConnectorDescriptor,
   IntelligencePlan,
   IntelligenceStrategy,
   InteractionStyle,
@@ -280,6 +309,8 @@ export type {
   PhoenixRecoveryOverview,
   PhoenixRetentionPolicy,
   PredictionOutput,
+  ProviderBackendKind,
+  ProviderInfrastructureStatus,
   ProviderRecoveryProfile,
   PurpleTeamExerciseResult,
   ReasoningMode,
@@ -294,6 +325,7 @@ export type {
   ResearchCitation,
   ResearchOutput,
   RoutingMetadata,
+  SafetyFactorContribution,
   SbomAnalysisSummary,
   SbomDependencyInput,
   SeasonalityReport,
@@ -320,6 +352,7 @@ export type {
   TimeSeriesHorizonPoint,
   TimeSeriesTrend,
   UserRole,
+  UserUsageQuotaSnapshot,
   VerificationReport,
   VideoAspectRatio,
   VideoGenerationResult,

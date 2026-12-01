@@ -15,7 +15,7 @@ export interface MemoryStore {
   update?(record: MemoryRecord): Promise<MemoryRecord | null> | MemoryRecord | null;
   query(
     queryText: string,
-    options?: { limit?: number; sessionId?: string; queryEmbedding?: number[] }
+    options?: { limit?: number; sessionId?: string; ownerUserId?: string; queryEmbedding?: number[] }
   ): Promise<MemoryRecord[]> | MemoryRecord[];
   list(): Promise<MemoryRecord[]> | MemoryRecord[];
   remove(id: string): Promise<boolean> | boolean;
@@ -123,12 +123,15 @@ export class InMemoryKnowledgeStore implements MemoryStore {
 
   query(
     queryText: string,
-    options: { limit?: number; sessionId?: string; queryEmbedding?: number[] } = {}
+    options: { limit?: number; sessionId?: string; ownerUserId?: string; queryEmbedding?: number[] } = {}
   ): MemoryRecord[] {
     const limit = options.limit ?? 8;
     const queryTokens = tokenize(queryText);
 
     return this.records
+      .filter((rec) =>
+        options.ownerUserId ? rec.ownerUserId === options.ownerUserId : !rec.ownerUserId
+      )
       .map((rec) => ({
         rec,
         ...scoreMemoryRelevance(rec, queryTokens, options.queryEmbedding, options.sessionId),
@@ -198,6 +201,7 @@ export class MemoryModule implements BrainSubmodule {
     importance?: number;
     sessionId?: string;
     projectId?: string;
+    ownerUserId?: string;
     source?: string;
     sourceTaskId?: string;
     ttlHours?: number;
@@ -208,7 +212,11 @@ export class MemoryModule implements BrainSubmodule {
     const tags = Array.from(new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean)));
     const nowIso = new Date().toISOString();
 
-    const existingList = await this.store.list();
+    const allStored = await this.store.list();
+    // Scope deduplication & contradiction checks strictly to the same owner partition
+    const existingList = allStored.filter((r) =>
+      input.ownerUserId ? r.ownerUserId === input.ownerUserId : !r.ownerUserId
+    );
 
     // 1. Exact content deduplication
     const exactMatch = existingList.find((r) => r.contentHash === contentHash && !isMemoryExpired(r));
@@ -278,6 +286,7 @@ export class MemoryModule implements BrainSubmodule {
       embedding,
       sessionId: input.sessionId,
       projectId: input.projectId,
+      ownerUserId: input.ownerUserId,
       source: input.source ?? 'host',
       sourceTaskId: input.sourceTaskId,
       version: 1,
@@ -338,7 +347,11 @@ export class MemoryModule implements BrainSubmodule {
     return 0;
   }
 
-  async recall(queryText: string, sessionId?: string): Promise<MemoryRecord[]> {
+  async recall(
+    queryText: string,
+    sessionId?: string,
+    ownerUserId?: string
+  ): Promise<MemoryRecord[]> {
     await this.pruneExpired();
     const queryEmbedding = this.runtime?.llm.embed
       ? await this.runtime.llm.embed(queryText)
@@ -346,19 +359,45 @@ export class MemoryModule implements BrainSubmodule {
     const found = await this.store.query(queryText, {
       limit: this.maxRecall,
       sessionId,
+      ownerUserId,
       queryEmbedding,
     });
     return found.map(stripEmbedding);
   }
 
-  async listAll(): Promise<MemoryRecord[]> {
+  async listAll(ownerUserId?: string): Promise<MemoryRecord[]> {
     await this.pruneExpired();
     const all = await this.store.list();
-    return all.map(stripEmbedding);
+    return all
+      .filter((r) => (ownerUserId ? r.ownerUserId === ownerUserId : !r.ownerUserId))
+      .map(stripEmbedding);
   }
 
   async forget(id: string): Promise<boolean> {
     return await this.store.remove(id);
+  }
+
+  async forgetForUser(id: string, ownerUserId: string): Promise<boolean> {
+    const all = await this.store.list();
+    const target = all.find((r) => r.id === id);
+    if (!target || target.ownerUserId !== ownerUserId) {
+      return false;
+    }
+    return await this.store.remove(id);
+  }
+
+  async updateMemoryForUser(
+    id: string,
+    ownerUserId: string,
+    newContent: string,
+    source = 'assistant'
+  ): Promise<MemoryRecord | null> {
+    const all = await this.store.list();
+    const target = all.find((r) => r.id === id);
+    if (!target || target.ownerUserId !== ownerUserId) {
+      return null;
+    }
+    return this.updateMemory(id, newContent, source);
   }
 
   async execute(context: SubmoduleContext): Promise<SubmoduleResult> {
@@ -369,10 +408,13 @@ export class MemoryModule implements BrainSubmodule {
       ...(context.intelligence?.subgoals ?? []),
     ].join(' ');
 
-    const recalled = await this.recall(querySeed, context.task.context?.sessionId);
+    const ownerUserId = context.task.context?.userId;
+    const recalled = await this.recall(querySeed, context.task.context?.sessionId, ownerUserId);
     context.recalledMemories = recalled;
 
-    const allList = await this.store.list();
+    const allList = (await this.store.list()).filter((r) =>
+      ownerUserId ? r.ownerUserId === ownerUserId : !r.ownerUserId
+    );
     const contradictionCount = recalled.filter(
       (r) => r.contradictsIds && r.contradictsIds.length > 0
     ).length;
@@ -412,6 +454,7 @@ export class MemoryModule implements BrainSubmodule {
       return [];
     }
 
+    const ownerUserId = context.task.context?.userId;
     const summaryContent = `Task "${context.task.intent.slice(0, 120)}" resolved (conf ${Math.round(
       context.reasoning.confidence * 100
     )}%): ${context.reasoning.conclusion.slice(0, 260)}`;
@@ -427,6 +470,7 @@ export class MemoryModule implements BrainSubmodule {
       importance: context.reasoning.confidence,
       sessionId: context.task.context?.sessionId,
       projectId: context.task.context?.projectId,
+      ownerUserId,
       source: `task:${context.task.id}`,
       sourceTaskId: context.task.id,
       ttlHours: 720,
@@ -452,6 +496,7 @@ export class MemoryModule implements BrainSubmodule {
         importance: Math.min(0.95, context.reasoning.confidence),
         sessionId: context.task.context?.sessionId,
         projectId: context.task.context?.projectId,
+        ownerUserId,
         source: `task:${context.task.id}:causal`,
         sourceTaskId: context.task.id,
         ttlHours: 2160,

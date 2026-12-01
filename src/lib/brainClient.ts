@@ -643,6 +643,13 @@ export interface ForecastDriftReport {
   note: string;
 }
 
+export interface SafetyFactorContribution {
+  factor: string;
+  impact: 'positive' | 'neutral' | 'negative';
+  weightPct: number;
+  detail: string;
+}
+
 export interface MatchupExamFactor {
   factor: string;
   status: 'favorable' | 'neutral' | 'caution' | 'missing_live_data';
@@ -653,10 +660,16 @@ export interface MatchupMarketOption {
   market: string;
   selection: string;
   decimalOdds?: number;
+  openingDecimalOdds?: number;
+  oddsMovement?: 'shortening' | 'drifting' | 'stable';
+  historicalWinRate?: number;
   impliedProbability?: number;
   estimatedProbability: number;
   conservativeLowerBound: number;
   safetyScore: number;
+  safetyConfidenceScore: number;
+  confidenceRating: 'high' | 'moderate' | 'low';
+  informingFactors: SafetyFactorContribution[];
   expectedValuePct?: number;
   downsideRiskNote: string;
   keyRiskFactors: string[];
@@ -665,6 +678,8 @@ export interface MatchupMarketOption {
 export interface MatchupSafetyAnalysis {
   matchupTitle: string;
   sportOrGame: string;
+  safetyConfidenceScore: number;
+  keyInformingFactors: SafetyFactorContribution[];
   humanExaminationChecklist: MatchupExamFactor[];
   evaluatedOptions: MatchupMarketOption[];
   safestOption: MatchupMarketOption | null;
@@ -681,6 +696,8 @@ export interface PredictionOutput {
     rawProbability?: number;
     impact: 'low' | 'medium' | 'high';
     expectedImpactScore?: number;
+    safetyConfidenceScore?: number;
+    informingFactors?: SafetyFactorContribution[];
     leadingIndicator?: string;
     mitigation: string;
   }>;
@@ -2761,4 +2778,291 @@ export async function sendBrainChatApi(request: ChatTurnRequest): Promise<ChatTu
   if (!res.ok) throw new Error(data.error || `Chat request failed (${res.status}).`);
   return data;
 }
+
+// --- Multi-User Auth, Isolated Memory & General-Purpose Assistant APIs ---
+
+export type AssistantRouteKind =
+  | 'prediction'
+  | 'calculation'
+  | 'data_analysis'
+  | 'programming'
+  | 'document_or_report'
+  | 'task_execution'
+  | 'research_qa'
+  | 'general_qa'
+  | 'genesis_system'
+  | 'clarification_needed'
+  | 'external_integration'
+  | 'multi_step_brain';
+
+export type ProviderBackendKind =
+  | 'genesis-local-core'
+  | 'local-open-source-llm'
+  | 'google-genai';
+
+export interface ProviderInfrastructureStatus {
+  activeBackend: ProviderBackendKind;
+  zeroPaidDependencyReady: true;
+  localCoreAvailable: true;
+  localOpenSourceLlm: {
+    configured: boolean;
+    reachable: boolean;
+    endpointHint?: string;
+    modelName?: string;
+    requirementNote: string;
+  };
+  geminiCloudOptional: {
+    configured: boolean;
+    requirementNote: string;
+  };
+  hardwareAndHostingRequirements: string[];
+}
+
+export interface AuthUserPublic {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+export interface UserUsageQuotaSnapshot {
+  userId: string;
+  minuteLimit: number;
+  minuteUsed: number;
+  dailyLimit: number;
+  dailyUsed: number;
+  remainingToday: number;
+  resetAtIso: string;
+}
+
+export interface AssistantArtifact {
+  id: string;
+  kind: 'document' | 'code' | 'calculation' | 'data_analysis' | 'plan' | 'prediction' | 'organized_notes';
+  title: string;
+  mimeType: string;
+  content: string;
+  structuredData?: Record<string, unknown>;
+}
+
+export interface AssistantExecutedAction {
+  toolName: string;
+  status: 'executed' | 'missing_integration' | 'permission_denied' | 'failed';
+  summary: string;
+  data?: Record<string, unknown>;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  route?: AssistantRouteKind;
+  providerUsed?: ProviderBackendKind;
+  modelLabel?: string;
+  needsClarification?: boolean;
+  clarificationQuestions?: string[];
+  progressTrace?: string[];
+  artifacts?: AssistantArtifact[];
+  executedActions?: AssistantExecutedAction[];
+  predictionSummary?: PredictionOutput;
+  verifiedClaims?: string[];
+  uncertainties?: string[];
+  missingRequirements?: string[];
+  memoriesUsedCount?: number;
+  memoriesSavedCount?: number;
+}
+
+export interface AssistantConversation {
+  id: string;
+  ownerUserId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: AssistantMessage[];
+}
+
+export interface IntegrationConnectorDescriptor {
+  id: string;
+  name: string;
+  category: 'media' | 'developer' | 'productivity' | 'grounding' | 'custom';
+  description: string;
+  configured: boolean;
+  requiredEnvOrOAuth: string[];
+  requiredPermissions: string[];
+  supportedActions: string[];
+  missingRequirementNote?: string;
+}
+
+export interface AssistantCapabilitiesResponse {
+  infrastructure: ProviderInfrastructureStatus;
+  integrations: IntegrationConnectorDescriptor[];
+  userCount: number;
+}
+
+export interface AuthSessionResponse {
+  user: AuthUserPublic;
+  token: string;
+  quota: UserUsageQuotaSnapshot;
+}
+
+export interface AssistantTurnResponse {
+  conversation: AssistantConversation;
+  reply: AssistantMessage;
+  quota: UserUsageQuotaSnapshot;
+}
+
+function authHeaders(token: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+export async function registerAuthUser(input: {
+  email: string;
+  password: string;
+  displayName: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Registration failed (${res.status}).`);
+  return data;
+}
+
+export async function loginAuthUser(input: {
+  email: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Sign in failed (${res.status}).`);
+  return data;
+}
+
+export async function logoutAuthUser(token: string): Promise<void> {
+  await fetch('/api/auth/logout', {
+    method: 'POST',
+    headers: authHeaders(token),
+  }).catch(() => {});
+}
+
+export async function fetchAssistantCapabilities(): Promise<AssistantCapabilitiesResponse> {
+  const res = await fetch('/api/assistant/capabilities');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to load assistant capabilities (${res.status}).`);
+  return data;
+}
+
+export async function fetchAssistantConversations(token: string): Promise<{
+  conversations: AssistantConversation[];
+  quota: UserUsageQuotaSnapshot;
+}> {
+  const res = await fetch('/api/assistant/conversations', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to load conversations (${res.status}).`);
+  return data;
+}
+
+export async function createAssistantConversation(
+  token: string,
+  title = 'New Conversation'
+): Promise<AssistantConversation> {
+  const res = await fetch('/api/assistant/conversations', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ title }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Could not create conversation (${res.status}).`);
+  return data.conversation;
+}
+
+export async function deleteAssistantConversation(token: string, id: string): Promise<void> {
+  const res = await fetch(`/api/assistant/conversations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Could not delete conversation (${res.status}).`);
+}
+
+export async function sendAssistantMessage(
+  token: string,
+  input: {
+    conversationId?: string;
+    message: string;
+    attachments?: MultimodalAttachment[];
+    saveLongTermMemory?: boolean;
+    preferredBackend?: 'auto' | 'local_only' | 'open_source_llm' | 'gemini';
+  }
+): Promise<AssistantTurnResponse> {
+  const res = await fetch('/api/assistant/message', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Assistant message failed (${res.status}).`);
+  return data;
+}
+
+export async function fetchPrivateUserMemories(token: string): Promise<MemoryRecord[]> {
+  const res = await fetch('/api/assistant/memory', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to load private memories (${res.status}).`);
+  return data.records ?? [];
+}
+
+export async function savePrivateUserMemory(
+  token: string,
+  input: { content: string; category?: MemoryCategory; tags?: string[] }
+): Promise<MemoryRecord> {
+  const res = await fetch('/api/assistant/memory', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to save private memory (${res.status}).`);
+  return data.record;
+}
+
+export async function updatePrivateUserMemory(
+  token: string,
+  id: string,
+  content: string
+): Promise<MemoryRecord> {
+  const res = await fetch(`/api/assistant/memory/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify({ content }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to update private memory (${res.status}).`);
+  return data.record;
+}
+
+export async function deletePrivateUserMemory(token: string, id: string): Promise<void> {
+  const res = await fetch(`/api/assistant/memory/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to delete private memory (${res.status}).`);
+}
+
 

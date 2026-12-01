@@ -230,6 +230,7 @@ export interface MemoryRecord {
   embedding?: number[];
   sessionId?: string;
   projectId?: string;
+  ownerUserId?: string;
   source?: string;
   sourceTaskId?: string;
   version: number;
@@ -732,6 +733,13 @@ export interface ForecastDriftReport {
   note: string;
 }
 
+export interface SafetyFactorContribution {
+  factor: string;
+  impact: 'positive' | 'neutral' | 'negative';
+  weightPct: number;
+  detail: string;
+}
+
 export interface MatchupExamFactor {
   factor: string;
   status: 'favorable' | 'neutral' | 'caution' | 'missing_live_data';
@@ -742,10 +750,16 @@ export interface MatchupMarketOption {
   market: string;
   selection: string;
   decimalOdds?: number;
+  openingDecimalOdds?: number;
+  oddsMovement?: 'shortening' | 'drifting' | 'stable';
+  historicalWinRate?: number;
   impliedProbability?: number;
   estimatedProbability: number;
   conservativeLowerBound: number;
   safetyScore: number;
+  safetyConfidenceScore: number;
+  confidenceRating: 'high' | 'moderate' | 'low';
+  informingFactors: SafetyFactorContribution[];
   expectedValuePct?: number;
   downsideRiskNote: string;
   keyRiskFactors: string[];
@@ -754,6 +768,8 @@ export interface MatchupMarketOption {
 export interface MatchupSafetyAnalysis {
   matchupTitle: string;
   sportOrGame: string;
+  safetyConfidenceScore: number;
+  keyInformingFactors: SafetyFactorContribution[];
   humanExaminationChecklist: MatchupExamFactor[];
   evaluatedOptions: MatchupMarketOption[];
   safestOption: MatchupMarketOption | null;
@@ -770,6 +786,8 @@ export interface PredictionOutput {
     rawProbability?: number;
     impact: 'low' | 'medium' | 'high';
     expectedImpactScore?: number;
+    safetyConfidenceScore?: number;
+    informingFactors?: SafetyFactorContribution[];
     leadingIndicator?: string;
     mitigation: string;
   }>;
@@ -2111,3 +2129,141 @@ export type BrainEvent =
   | { type: 'task:error'; taskId: string; error: string; timestamp: string };
 
 export type BrainEventListener = (event: BrainEvent) => void;
+
+// ============================================================================
+// General-Purpose Assistant Layer, Multi-User Auth, Isolation & Integrations
+// ============================================================================
+
+export type AssistantRouteKind =
+  | 'prediction'
+  | 'calculation'
+  | 'data_analysis'
+  | 'programming'
+  | 'document_or_report'
+  | 'task_execution'
+  | 'research_qa'
+  | 'general_qa'
+  | 'genesis_system'
+  | 'clarification_needed'
+  | 'external_integration'
+  | 'multi_step_brain';
+
+export type ProviderBackendKind =
+  | 'genesis-local-core'
+  | 'local-open-source-llm'
+  | 'google-genai';
+
+export interface ProviderInfrastructureStatus {
+  activeBackend: ProviderBackendKind;
+  zeroPaidDependencyReady: true;
+  localCoreAvailable: true;
+  localOpenSourceLlm: {
+    configured: boolean;
+    reachable: boolean;
+    endpointHint?: string;
+    modelName?: string;
+    requirementNote: string;
+  };
+  geminiCloudOptional: {
+    configured: boolean;
+    requirementNote: string;
+  };
+  hardwareAndHostingRequirements: string[];
+}
+
+export interface AuthUserPublic {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+export interface UserUsageQuotaSnapshot {
+  userId: string;
+  minuteLimit: number;
+  minuteUsed: number;
+  dailyLimit: number;
+  dailyUsed: number;
+  remainingToday: number;
+  resetAtIso: string;
+}
+
+export interface AssistantArtifact {
+  id: string;
+  kind: 'document' | 'code' | 'calculation' | 'data_analysis' | 'plan' | 'prediction' | 'organized_notes';
+  title: string;
+  mimeType: string;
+  content: string;
+  structuredData?: Record<string, unknown>;
+}
+
+export interface AssistantExecutedAction {
+  toolName: string;
+  status: 'executed' | 'missing_integration' | 'permission_denied' | 'failed';
+  summary: string;
+  data?: Record<string, unknown>;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  route?: AssistantRouteKind;
+  providerUsed?: ProviderBackendKind;
+  modelLabel?: string;
+  needsClarification?: boolean;
+  clarificationQuestions?: string[];
+  progressTrace?: string[];
+  artifacts?: AssistantArtifact[];
+  executedActions?: AssistantExecutedAction[];
+  predictionSummary?: PredictionOutput;
+  verifiedClaims?: string[];
+  uncertainties?: string[];
+  missingRequirements?: string[];
+  memoriesUsedCount?: number;
+  memoriesSavedCount?: number;
+}
+
+export interface AssistantConversation {
+  id: string;
+  ownerUserId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: AssistantMessage[];
+}
+
+export type ExternalConnectorId = 'youtube' | 'github' | 'google_workspace' | 'google_search_maps';
+
+export interface IntegrationConnectorDescriptor {
+  id: ExternalConnectorId | string;
+  name: string;
+  category: 'media' | 'developer' | 'productivity' | 'grounding' | 'custom';
+  description: string;
+  configured: boolean;
+  requiredEnvOrOAuth: string[];
+  requiredPermissions: string[];
+  supportedActions: string[];
+  missingRequirementNote?: string;
+}
+
+export interface AssistantRequestInput {
+  userId: string;
+  role: UserRole;
+  conversationId?: string;
+  message: string;
+  attachments?: MultimodalAttachment[];
+  saveLongTermMemory?: boolean;
+  preferredBackend?: 'auto' | 'local_only' | 'open_source_llm' | 'gemini';
+  payload?: Record<string, unknown>;
+}
+
+export interface AssistantTurnResponse {
+  conversation: AssistantConversation;
+  reply: AssistantMessage;
+  quota: UserUsageQuotaSnapshot;
+}
+

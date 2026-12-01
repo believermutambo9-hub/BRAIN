@@ -6,16 +6,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ActionModule,
+  AuthService,
   createGenesisHostIntegration,
   DEFAULT_PERMISSIONS,
   EvolutionModule,
+  GenesisAssistantService,
   HumanSocialModule,
+  HybridLLMProvider,
+  IntegrationRegistry,
   LearningModule,
   MemoryModule,
   normalizeMemoryCategory,
   PIPELINE_ORDER,
   PredictionModule,
   resolveEffectivePermissions,
+  UserConversationStore,
+  UserUsageQuotaTracker,
   VALID_ACCOUNT_CATEGORIES,
   VALID_ACCOUNT_STATUSES,
   VALID_CYBER_SECTORS,
@@ -125,12 +131,49 @@ function parseUserLocation(
   return { ok: true, value: { latitude: lat, longitude: lng } };
 }
 
+const DATA_DIR = path.join(__dirname, '.brain-data');
+const hybridProvider = new HybridLLMProvider({
+  defaultModel: 'gemini-4-hydrogen',
+});
 const genesis = createGenesisHostIntegration({
+  llm: hybridProvider,
   defaultModel: 'gemini-4-hydrogen',
   defaultThinkingMode: 'xhigh',
-  dataDir: path.join(__dirname, '.brain-data'),
+  dataDir: DATA_DIR,
 });
 const brain = genesis.controller;
+const authService = new AuthService({
+  filePath: path.join(DATA_DIR, 'users.json'),
+});
+const usageTracker = new UserUsageQuotaTracker({
+  minuteLimit: 25,
+  dailyLimit: 400,
+});
+const conversationStore = new UserConversationStore(
+  path.join(DATA_DIR, 'assistant-conversations.json')
+);
+const integrationRegistry = new IntegrationRegistry();
+for (const cap of integrationRegistry.toCapabilityDescriptors()) {
+  brain.registerCapability(cap);
+}
+const assistantService = new GenesisAssistantService({
+  controller: brain,
+  hybridProvider,
+  conversations: conversationStore,
+  integrations: integrationRegistry,
+});
+
+function extractBearerToken(req: Request): string | undefined {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return undefined;
+}
+
+function getAuthenticatedUser(req: Request) {
+  return authService.verifyToken(extractBearerToken(req));
+}
 
 function parseAttachments(raw: unknown): { ok: true; items?: MultimodalAttachment[] } | { ok: false; error: string } {
   if (raw === undefined) return { ok: true, items: undefined };
@@ -2210,6 +2253,278 @@ async function startServer(): Promise<void> {
   app.post('/api/brain/reset', async (_req: Request, res: Response) => {
     await brain.resetAll();
     res.json({ reset: true, modules: await brain.listModules() });
+  });
+
+  // --- Multi-User Auth, Isolation, Quotas & General-Purpose Assistant API ---
+
+  app.post('/api/auth/register', (req: Request, res: Response) => {
+    try {
+      const email = typeof req.body?.email === 'string' ? req.body.email : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+      const result = authService.register({ email, password, displayName });
+      brain.logAudit({
+        event: 'auth:register',
+        actor: result.user.id,
+        role: result.user.role,
+        detail: `Registered isolated user account (${result.user.role}).`,
+        severity: 'info',
+      });
+      res.status(201).json({
+        user: result.user,
+        token: result.token,
+        quota: usageTracker.getSnapshot(result.user.id),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Registration failed.' });
+    }
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    try {
+      const email = typeof req.body?.email === 'string' ? req.body.email : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const result = authService.login({ email, password });
+      brain.logAudit({
+        event: 'auth:login',
+        actor: result.user.id,
+        role: result.user.role,
+        detail: 'User authenticated to Assistant workspace.',
+        severity: 'info',
+      });
+      res.json({
+        user: result.user,
+        token: result.token,
+        quota: usageTracker.getSnapshot(result.user.id),
+      });
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Authentication failed.' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    authService.revokeToken(token);
+    res.json({ loggedOut: true });
+  });
+
+  app.get('/api/auth/me', (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return;
+    }
+    res.json({
+      user,
+      quota: usageTracker.getSnapshot(user.id),
+    });
+  });
+
+  app.get('/api/assistant/capabilities', async (_req: Request, res: Response) => {
+    const infrastructure = await hybridProvider.getInfrastructureStatus();
+    res.json({
+      infrastructure,
+      integrations: integrationRegistry.listDescriptors(),
+      userCount: authService.userCount(),
+    });
+  });
+
+  app.get('/api/assistant/conversations', (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to access private conversations.' });
+      return;
+    }
+    res.json({
+      conversations: conversationStore.listByUser(user.id),
+      quota: usageTracker.getSnapshot(user.id),
+    });
+  });
+
+  app.post('/api/assistant/conversations', (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to create a conversation.' });
+      return;
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title : 'New Conversation';
+    const conversation = conversationStore.createForUser(user.id, title);
+    res.status(201).json({ conversation });
+  });
+
+  app.delete('/api/assistant/conversations/:id', (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to delete conversations.' });
+      return;
+    }
+    const removed = conversationStore.deleteForUser(String(req.params.id), user.id);
+    if (!removed) {
+      res.status(404).json({ error: 'Conversation not found for this account.' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/assistant/message', async (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to converse with Genesis Assistant.' });
+      return;
+    }
+
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!message || message.length > 16000) {
+      res.status(400).json({ error: 'Field "message" is required (1..16000 characters).' });
+      return;
+    }
+
+    const parsedAttachments = parseAttachments(req.body?.attachments);
+    if (!parsedAttachments.ok) {
+      res.status(400).json({ error: parsedAttachments.error });
+      return;
+    }
+
+    const quotaCheck = usageTracker.consume(user.id);
+    if (!quotaCheck.allowed) {
+      res.status(429).json({
+        error: quotaCheck.reason,
+        quota: quotaCheck.snapshot,
+      });
+      return;
+    }
+
+    const conversationId =
+      typeof req.body?.conversationId === 'string' && req.body.conversationId.trim()
+        ? req.body.conversationId.trim()
+        : undefined;
+
+    const saveLongTermMemory =
+      typeof req.body?.saveLongTermMemory === 'boolean' ? req.body.saveLongTermMemory : true;
+
+    const preferredBackendRaw = req.body?.preferredBackend;
+    const preferredBackend =
+      preferredBackendRaw === 'local_only' ||
+      preferredBackendRaw === 'open_source_llm' ||
+      preferredBackendRaw === 'gemini'
+        ? preferredBackendRaw
+        : 'auto';
+
+    const payload =
+      req.body?.payload && typeof req.body.payload === 'object' && !Array.isArray(req.body.payload)
+        ? (req.body.payload as Record<string, unknown>)
+        : undefined;
+
+    try {
+      const response = await assistantService.handleMessage(
+        {
+          userId: user.id,
+          role: user.role,
+          conversationId,
+          message,
+          attachments: parsedAttachments.items,
+          saveLongTermMemory,
+          preferredBackend,
+          payload,
+        },
+        quotaCheck.snapshot
+      );
+      res.json(response);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Assistant processing error.';
+      const status = msg.includes('not found for this account') ? 404 : 400;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  app.get('/api/assistant/memory', async (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to access your private memory.' });
+      return;
+    }
+    const memoryMod = brain.getModule<MemoryModule>('memory');
+    const records = memoryMod ? await memoryMod.listAll(user.id) : [];
+    res.json({ records });
+  });
+
+  app.post('/api/assistant/memory', async (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to save private memory.' });
+      return;
+    }
+    const memoryMod = brain.getModule<MemoryModule>('memory');
+    if (!memoryMod) {
+      res.status(404).json({ error: 'Memory submodule is not registered.' });
+      return;
+    }
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+    if (!content || content.length > 2000) {
+      res.status(400).json({ error: 'Field "content" must be 1..2000 characters.' });
+      return;
+    }
+    const category = normalizeMemoryCategory(req.body?.category ?? 'preference');
+    const tags = Array.isArray(req.body?.tags)
+      ? req.body.tags.filter((t: unknown): t is string => typeof t === 'string').slice(0, 10)
+      : ['assistant'];
+    const record = await memoryMod.remember({
+      content,
+      category,
+      tags,
+      importance: 0.8,
+      ownerUserId: user.id,
+      source: `user:${user.id}`,
+    });
+    res.status(201).json({ record });
+  });
+
+  app.put('/api/assistant/memory/:id', async (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required.' });
+      return;
+    }
+    const memoryMod = brain.getModule<MemoryModule>('memory');
+    if (!memoryMod) {
+      res.status(404).json({ error: 'Memory submodule is not registered.' });
+      return;
+    }
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+    if (!content || content.length > 2000) {
+      res.status(400).json({ error: 'Field "content" must be 1..2000 characters.' });
+      return;
+    }
+    const updated = await memoryMod.updateMemoryForUser(
+      String(req.params.id),
+      user.id,
+      content,
+      `user:${user.id}`
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Memory record not found for this account.' });
+      return;
+    }
+    res.json({ record: updated });
+  });
+
+  app.delete('/api/assistant/memory/:id', async (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required.' });
+      return;
+    }
+    const memoryMod = brain.getModule<MemoryModule>('memory');
+    if (!memoryMod) {
+      res.status(404).json({ error: 'Memory submodule is not registered.' });
+      return;
+    }
+    const deleted = await memoryMod.forgetForUser(String(req.params.id), user.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Memory record not found for this account.' });
+      return;
+    }
+    res.json({ deleted: true });
   });
 
   const httpServer = http.createServer(app);

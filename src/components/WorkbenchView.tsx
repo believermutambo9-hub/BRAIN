@@ -201,25 +201,32 @@ const TASK_PRESETS: TaskPreset[] = [
         matchup: 'Arsenal vs Everton',
         sport: 'Premier League Soccer',
         lineupsVerified: false,
+        injuryUpdates: 'Key midfield fitness check pending 60m prior to kickoff.',
         bettingOptions: [
           {
             market: 'Double Chance',
             selection: 'Arsenal or Draw (1X)',
+            openingDecimalOdds: 1.24,
             decimalOdds: 1.18,
+            historicalWinRate: 0.89,
             estimatedProbability: 0.87,
             downsideRiskNote: 'Fails only on an away upset.',
           },
           {
             market: 'Draw No Bet',
             selection: 'Arsenal DNB',
+            openingDecimalOdds: 1.28,
             decimalOdds: 1.24,
+            historicalWinRate: 0.83,
             estimatedProbability: 0.81,
             downsideRiskNote: 'Stake refunded on draw; loses on away win.',
           },
           {
             market: 'Moneyline (1X2)',
             selection: 'Arsenal Win',
+            openingDecimalOdds: 1.5,
             decimalOdds: 1.52,
+            historicalWinRate: 0.64,
             estimatedProbability: 0.65,
             downsideRiskNote: 'Loses on both a draw and away upset.',
           },
@@ -227,6 +234,7 @@ const TASK_PRESETS: TaskPreset[] = [
             market: 'Same-Game Parlay',
             selection: 'Arsenal Win + Over 2.5 + BTTS',
             decimalOdds: 3.4,
+            historicalWinRate: 0.25,
             estimatedProbability: 0.28,
             downsideRiskNote: 'High variance multi-leg parlay.',
           },
@@ -1171,18 +1179,33 @@ export function WorkbenchView({
                             </div>
                           )}
                           {finalResult.oracleDetails.scenarios.length > 0 && (
-                            <div className="pt-1 border-t border-slate-100 space-y-1">
+                            <div className="pt-1 border-t border-slate-100 space-y-1.5">
                               {finalResult.oracleDetails.scenarios.slice(0, 3).map((sc, idx) => (
-                                <div key={idx} className="text-slate-600 tabular-nums">
-                                  <span className="font-medium text-slate-800">
-                                    {Math.round(sc.probability * 100)}% ({sc.impact})
-                                  </span>{' '}
-                                  — {sc.outcome}
-                                  {sc.leadingIndicator && (
-                                    <span className="text-slate-500">
-                                      {' '}
-                                      · Signal: {sc.leadingIndicator}
+                                <div key={idx} className="text-slate-600 tabular-nums space-y-0.5">
+                                  <div>
+                                    <span className="font-medium text-slate-800">
+                                      {Math.round(sc.probability * 100)}% ({sc.impact})
                                     </span>
+                                    {sc.safetyConfidenceScore !== undefined && (
+                                      <span className="ml-1.5 font-mono text-[11px] text-blue-700">
+                                        [Safety/Conf {sc.safetyConfidenceScore}/100]
+                                      </span>
+                                    )}{' '}
+                                    — {sc.outcome}
+                                    {sc.leadingIndicator && (
+                                      <span className="text-slate-500">
+                                        {' '}
+                                        · Signal: {sc.leadingIndicator}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {sc.informingFactors && sc.informingFactors.length > 0 && (
+                                    <div className="text-[11px] text-slate-500 pl-2">
+                                      Key factors:{' '}
+                                      {sc.informingFactors
+                                        .map((f) => `${f.factor}: ${f.detail}`)
+                                        .join(' · ')}
+                                    </div>
                                   )}
                                 </div>
                               ))}
@@ -1254,20 +1277,29 @@ export function WorkbenchView({
                                   </div>
                                 ) : (
                                   msa.safestOption && (
-                                    <div className="rounded border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">
+                                    <div className="rounded border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
                                       <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="font-semibold text-emerald-950">
                                           Safest Option: {msa.safestOption.market} — {msa.safestOption.selection}
                                         </span>
-                                        <span className="font-mono text-[11px] text-emerald-800 tabular-nums">
-                                          Safety {msa.safestOption.safetyScore}/100 · Floor{' '}
-                                          {Math.round(msa.safestOption.conservativeLowerBound * 100)}% (Est{' '}
-                                          {Math.round(msa.safestOption.estimatedProbability * 100)}%)
+                                        <span className="font-mono text-[11px] text-emerald-800 tabular-nums font-semibold">
+                                          Safety/Confidence {msa.safestOption.safetyConfidenceScore}/100 (
+                                          {msa.safestOption.confidenceRating}) · Floor{' '}
+                                          {Math.round(msa.safestOption.conservativeLowerBound * 100)}%
                                         </span>
                                       </div>
                                       <div className="flex flex-wrap gap-4 font-mono text-[11px] text-emerald-900 tabular-nums">
                                         {msa.safestOption.decimalOdds !== undefined && (
-                                          <span>Odds: {msa.safestOption.decimalOdds}</span>
+                                          <span>
+                                            Odds: {msa.safestOption.decimalOdds}
+                                            {msa.safestOption.openingDecimalOdds !== undefined &&
+                                              ` (from ${msa.safestOption.openingDecimalOdds}, ${msa.safestOption.oddsMovement ?? 'stable'})`}
+                                          </span>
+                                        )}
+                                        {msa.safestOption.historicalWinRate !== undefined && (
+                                          <span>
+                                            Hist Win Rate: {Math.round(msa.safestOption.historicalWinRate * 100)}%
+                                          </span>
                                         )}
                                         {msa.safestOption.impliedProbability !== undefined && (
                                           <span>
@@ -1284,6 +1316,39 @@ export function WorkbenchView({
                                       <p className="text-[11px] text-emerald-900">
                                         {msa.safestOption.downsideRiskNote}
                                       </p>
+                                      {msa.safestOption.informingFactors.length > 0 && (
+                                        <div className="pt-1.5 border-t border-emerald-200/80 space-y-1">
+                                          <div className="text-[11px] font-semibold text-emerald-950">
+                                            Key Factors Informing Safe Option
+                                          </div>
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                            {msa.safestOption.informingFactors.map((factor, fIdx) => (
+                                              <div
+                                                key={fIdx}
+                                                className="rounded bg-white/80 border border-emerald-200/70 px-2 py-1 text-[11px]"
+                                              >
+                                                <div className="flex items-center justify-between gap-1.5">
+                                                  <span className="font-medium text-slate-800">
+                                                    {factor.factor}
+                                                  </span>
+                                                  <span
+                                                    className={`font-mono text-[10px] uppercase ${
+                                                      factor.impact === 'positive'
+                                                        ? 'text-emerald-700'
+                                                        : factor.impact === 'negative'
+                                                          ? 'text-red-700'
+                                                          : 'text-slate-500'
+                                                    }`}
+                                                  >
+                                                    {factor.impact} · {factor.weightPct}%
+                                                  </span>
+                                                </div>
+                                                <div className="text-slate-600 mt-0.5">{factor.detail}</div>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      )}
                                     </div>
                                   )
                                 )}
@@ -1324,21 +1389,32 @@ export function WorkbenchView({
                                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                                         <tr>
                                           <th className="py-1.5 px-2.5 font-semibold">Market / Pick</th>
-                                          <th className="py-1.5 px-2 font-semibold text-right">Odds</th>
+                                          <th className="py-1.5 px-2 font-semibold text-right">Odds / Move</th>
                                           <th className="py-1.5 px-2 font-semibold text-right">Est / Floor</th>
                                           <th className="py-1.5 px-2 font-semibold text-right">EV</th>
-                                          <th className="py-1.5 px-2.5 font-semibold text-right">Safety</th>
+                                          <th className="py-1.5 px-2.5 font-semibold text-right">Safety / Conf</th>
                                         </tr>
                                       </thead>
                                       <tbody className="divide-y divide-slate-100 font-mono text-slate-700">
                                         {msa.evaluatedOptions.map((opt, idx) => (
                                           <tr key={idx} className={idx === 0 ? 'bg-emerald-50/40' : ''}>
                                             <td className="py-1.5 px-2.5 font-sans">
-                                              <span className="font-medium text-slate-900">{opt.market}:</span>{' '}
-                                              <span className="text-slate-700">{opt.selection}</span>
+                                              <div>
+                                                <span className="font-medium text-slate-900">{opt.market}:</span>{' '}
+                                                <span className="text-slate-700">{opt.selection}</span>
+                                              </div>
+                                              {opt.informingFactors.length > 0 && (
+                                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                                  {opt.informingFactors
+                                                    .slice(0, 2)
+                                                    .map((f) => `${f.factor} (${f.impact})`)
+                                                    .join(' · ')}
+                                                </div>
+                                              )}
                                             </td>
                                             <td className="py-1.5 px-2 text-right">
                                               {opt.decimalOdds ?? '—'}
+                                              {opt.oddsMovement ? ` (${opt.oddsMovement})` : ''}
                                             </td>
                                             <td className="py-1.5 px-2 text-right">
                                               {Math.round(opt.estimatedProbability * 100)}% /{' '}
@@ -1350,7 +1426,7 @@ export function WorkbenchView({
                                                 : '—'}
                                             </td>
                                             <td className="py-1.5 px-2.5 text-right font-semibold text-slate-900">
-                                              {opt.safetyScore}
+                                              {opt.safetyConfidenceScore} ({opt.confidenceRating})
                                             </td>
                                           </tr>
                                         ))}

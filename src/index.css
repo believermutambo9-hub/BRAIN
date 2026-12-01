@@ -27,3 +27,21 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes neuralDashFlow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.neural-signal-flow {
+  stroke-dasharray: 6 6;
+  animation: neuralDashFlow 0.85s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neural-signal-flow {
+    animation: none;
+  }
+}
+

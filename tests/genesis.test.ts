@@ -3222,7 +3222,9 @@ test('27. GENESIS Oracle human-style matchup examination finds safest betting op
       {
         market: 'Double Chance',
         selection: 'Arsenal or Draw (1X)',
+        openingDecimalOdds: 1.28,
         decimalOdds: 1.22,
+        historicalWinRate: 0.89,
         estimatedProbability: 0.87,
       },
     ],
@@ -3230,10 +3232,20 @@ test('27. GENESIS Oracle human-style matchup examination finds safest betting op
 
   assert.equal(safeAnalysis.recommendedStance, 'safest_conservative_option');
   assert.equal(safeAnalysis.safestOption?.market, 'Double Chance');
+  assert.equal(safeAnalysis.safestOption?.oddsMovement, 'shortening');
+  assert.equal(safeAnalysis.safestOption?.historicalWinRate, 0.89);
+  assert.equal(safeAnalysis.safestOption?.confidenceRating, 'high');
+  assert.ok((safeAnalysis.safestOption?.safetyConfidenceScore ?? 0) >= 75);
+  assert.equal(safeAnalysis.safetyConfidenceScore, safeAnalysis.safestOption?.safetyConfidenceScore);
+  assert.ok(
+    safeAnalysis.safestOption?.informingFactors.some((f) => f.factor === 'Historical Win Rate') &&
+      safeAnalysis.safestOption?.informingFactors.some((f) => f.factor === 'Team Injury Updates') &&
+      safeAnalysis.safestOption?.informingFactors.some((f) => f.factor === 'Odds Movement')
+  );
   assert.ok((safeAnalysis.safestOption?.conservativeLowerBound ?? 0) >= 0.68);
   assert.ok(
-    (safeAnalysis.safestOption?.safetyScore ?? 0) >
-      (safeAnalysis.evaluatedOptions[1]?.safetyScore ?? 0)
+    (safeAnalysis.safestOption?.safetyConfidenceScore ?? 0) >
+      (safeAnalysis.evaluatedOptions[1]?.safetyConfidenceScore ?? 0)
   );
 
   // 3. No-Bet / Pass discipline when conservative floor is below 58%
@@ -3282,8 +3294,16 @@ test('27. GENESIS Oracle human-style matchup examination finds safest betting op
       matchup: 'Arsenal vs Everton',
       sport: 'Premier League',
       lineupsVerified: true,
+      injuryUpdates: 'Starting striker cleared to play.',
       bettingOptions: [
-        { market: 'Double Chance', selection: 'Arsenal or Draw', decimalOdds: 1.2, estimatedProbability: 0.86 },
+        {
+          market: 'Double Chance',
+          selection: 'Arsenal or Draw',
+          openingDecimalOdds: 1.26,
+          decimalOdds: 1.2,
+          historicalWinRate: 0.88,
+          estimatedProbability: 0.86,
+        },
         { market: 'Moneyline', selection: 'Arsenal Win', decimalOdds: 1.55, estimatedProbability: 0.64 },
       ],
     },
@@ -3292,6 +3312,14 @@ test('27. GENESIS Oracle human-style matchup examination finds safest betting op
 
   assert.ok(run.oracleDetails?.matchupSafetyAnalysis);
   assert.equal(run.oracleDetails?.matchupSafetyAnalysis?.safestOption?.market, 'Double Chance');
+  assert.ok((run.oracleDetails?.matchupSafetyAnalysis?.safetyConfidenceScore ?? 0) >= 75);
+  assert.ok(
+    run.oracleDetails?.matchupSafetyAnalysis?.keyInformingFactors.some((f) =>
+      f.detail.includes('Starting striker cleared to play')
+    )
+  );
+  assert.ok((run.oracleDetails?.scenarios[0]?.safetyConfidenceScore ?? 0) > 0);
+  assert.ok((run.oracleDetails?.scenarios[0]?.informingFactors?.length ?? 0) >= 2);
   assert.equal(run.verification.passed, false);
   assert.ok(
     run.verification.hallucinationRisks.some((r) =>
@@ -3299,5 +3327,3 @@ test('27. GENESIS Oracle human-style matchup examination finds safest betting op
     )
   );
 });
-
-

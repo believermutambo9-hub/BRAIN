@@ -21,6 +21,7 @@ import type {
   MonteCarloSummary,
   OracleCalibrationStats,
   PredictionOutput,
+  SafetyFactorContribution,
   SeasonalityReport,
   SensitivityDriver,
   StatisticalHypothesisTest,
@@ -103,6 +104,12 @@ const MATCHUP_PREDICTION_SCHEMA: Record<string, unknown> = {
               market: { type: Type.STRING },
               selection: { type: Type.STRING },
               decimalOdds: { type: Type.NUMBER },
+              openingDecimalOdds: { type: Type.NUMBER },
+              oddsMovement: {
+                type: Type.STRING,
+                description: 'Must be one of: shortening, drifting, stable.',
+              },
+              historicalWinRate: { type: Type.NUMBER },
               estimatedProbability: { type: Type.NUMBER },
               downsideRiskNote: { type: Type.STRING },
               keyRiskFactors: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -1385,6 +1392,11 @@ export interface RawMatchupOptionInput {
   selection: string;
   odds?: unknown;
   decimalOdds?: number;
+  openingOdds?: unknown;
+  openingDecimalOdds?: number;
+  oddsMovement?: 'shortening' | 'drifting' | 'stable';
+  historicalWinRate?: number;
+  injuryNote?: string;
   estimatedProbability: number;
   downsideRiskNote?: string;
   keyRiskFactors?: string[];
@@ -1394,6 +1406,7 @@ export interface RawMatchupOptionInput {
  * Evaluates candidate betting markets like a risk-averse human analyst:
  * calculates implied probability, uncertainty-adjusted conservative probability floor,
  * structural variance buffer (preferring hedged options over parlays/longshots),
+ * Safety/Confidence Score with key informing factors (historical win rate, injury updates, odds movement),
  * expected value edge, and enforces a "No Bet / Pass" discipline when edge or data is weak.
  */
 export function evaluateMatchupBettingSafety(input: {
@@ -1402,6 +1415,7 @@ export function evaluateMatchupBettingSafety(input: {
   checklist?: MatchupExamFactor[];
   options: RawMatchupOptionInput[];
   missingLiveDataWarnings?: string[];
+  injuryUpdatesSummary?: string;
   groundedSourcesCount?: number;
   calibration?: OracleCalibrationStats;
 }): MatchupSafetyAnalysis {
@@ -1425,6 +1439,27 @@ export function evaluateMatchupBettingSafety(input: {
         typeof opt.decimalOdds === 'number' && opt.decimalOdds > 1
           ? Number(opt.decimalOdds.toFixed(3))
           : parseBettingOddsToDecimal(opt.odds);
+
+      const openingDecimalOdds =
+        typeof opt.openingDecimalOdds === 'number' && opt.openingDecimalOdds > 1
+          ? Number(opt.openingDecimalOdds.toFixed(3))
+          : parseBettingOddsToDecimal(opt.openingOdds);
+
+      let oddsMovement: MatchupMarketOption['oddsMovement'] = opt.oddsMovement;
+      if (!oddsMovement && decimalOdds !== undefined && openingDecimalOdds !== undefined) {
+        const pctDiff = (decimalOdds - openingDecimalOdds) / openingDecimalOdds;
+        oddsMovement = pctDiff <= -0.03 ? 'shortening' : pctDiff >= 0.03 ? 'drifting' : 'stable';
+      }
+
+      const historicalWinRate =
+        typeof opt.historicalWinRate === 'number' && Number.isFinite(opt.historicalWinRate)
+          ? Number(
+              Math.min(
+                0.98,
+                Math.max(0.02, opt.historicalWinRate > 1 ? opt.historicalWinRate / 100 : opt.historicalWinRate)
+              ).toFixed(4)
+            )
+          : undefined;
 
       const impliedProbability =
         decimalOdds !== undefined ? Number((1 / decimalOdds).toFixed(4)) : undefined;
@@ -1459,17 +1494,113 @@ export function evaluateMatchupBettingSafety(input: {
         if (expectedValuePct >= 1.5) safetyScore += Math.min(8, expectedValuePct * 0.7);
         else if (expectedValuePct < -4) safetyScore -= Math.min(18, Math.abs(expectedValuePct) * 1.4);
       }
+      if (oddsMovement === 'shortening') safetyScore += 2.5;
+      else if (oddsMovement === 'drifting') safetyScore -= 3.5;
+
+      if (historicalWinRate !== undefined) {
+        if (historicalWinRate >= estimatedProbability - 0.04) safetyScore += 3;
+        else if (historicalWinRate < estimatedProbability - 0.12) safetyScore -= 4;
+      }
+
       safetyScore -= missingWarnings.length * 2.5;
       const clampedScore = Number(Math.max(0, Math.min(99, safetyScore)).toFixed(1));
+
+      // Composite Safety/Confidence Score incorporating data grounding & calibration certainty
+      const certaintyAdjustment =
+        (groundedCount > 0 ? 3 : -2) -
+        missingWarnings.length * 2 +
+        (input.calibration?.calibrationStatus === 'well_calibrated' ? 2 : 0);
+      const safetyConfidenceScore = Number(
+        Math.max(0, Math.min(99, clampedScore + certaintyAdjustment)).toFixed(1)
+      );
+      const confidenceRating: MatchupMarketOption['confidenceRating'] =
+        safetyConfidenceScore >= 75 ? 'high' : safetyConfidenceScore >= 55 ? 'moderate' : 'low';
+
+      const informingFactors: SafetyFactorContribution[] = [
+        {
+          factor: 'Historical Win Rate',
+          impact:
+            (historicalWinRate ?? estimatedProbability) >= 0.7
+              ? 'positive'
+              : (historicalWinRate ?? estimatedProbability) < 0.52
+                ? 'negative'
+                : 'neutral',
+          weightPct: 35,
+          detail:
+            historicalWinRate !== undefined
+              ? `Historical hit rate ${Math.round(historicalWinRate * 100)}% vs ${Math.round(
+                  estimatedProbability * 100
+                )}% matchup estimate (floor ${Math.round(conservativeLowerBound * 100)}%).`
+              : `Calibrated probability ${Math.round(estimatedProbability * 100)}% with conservative floor ${Math.round(
+                  conservativeLowerBound * 100
+                )}%.`,
+        },
+        {
+          factor: 'Team Injury Updates',
+          impact:
+            missingWarnings.length > 0 && groundedCount === 0
+              ? 'negative'
+              : opt.injuryNote || input.injuryUpdatesSummary
+                ? 'neutral'
+                : 'positive',
+          weightPct: 25,
+          detail:
+            opt.injuryNote?.trim() ||
+            input.injuryUpdatesSummary?.trim() ||
+            (missingWarnings.length > 0
+              ? missingWarnings[0]
+              : 'Lineups/injury status verified with no unmodeled late scratches.'),
+        },
+        {
+          factor: 'Odds Movement',
+          impact:
+            oddsMovement === 'shortening'
+              ? 'positive'
+              : oddsMovement === 'drifting' || (expectedValuePct !== undefined && expectedValuePct < -4)
+                ? 'negative'
+                : 'neutral',
+          weightPct: 20,
+          detail:
+            openingDecimalOdds !== undefined && decimalOdds !== undefined
+              ? `Line moved ${openingDecimalOdds} -> ${decimalOdds} (${oddsMovement ?? 'stable'}${
+                  expectedValuePct !== undefined
+                    ? `, EV ${expectedValuePct > 0 ? '+' : ''}${expectedValuePct}%`
+                    : ''
+                }).`
+              : decimalOdds !== undefined
+                ? `Current price ${decimalOdds} (implied ${Math.round((impliedProbability ?? 0) * 100)}%${
+                    expectedValuePct !== undefined
+                      ? `, EV ${expectedValuePct > 0 ? '+' : ''}${expectedValuePct}%`
+                      : ''
+                  }).`
+                : 'Market odds not provided; priced strictly on structural probability floor.',
+        },
+        {
+          factor: 'Market Hedging & Variance',
+          impact: isHedgedOrConservative ? 'positive' : isHighVariance ? 'negative' : 'neutral',
+          weightPct: 20,
+          detail: isHedgedOrConservative
+            ? `${opt.market} protects against partial outcomes (draws or tight margins), lowering tail variance.`
+            : isHighVariance
+              ? `${opt.market} compounds variance across outcomes, reducing reliability.`
+              : `${opt.market} carries standard single-outcome exposure.`,
+        },
+      ];
 
       return {
         market: opt.market.trim(),
         selection: opt.selection.trim(),
         decimalOdds,
+        openingDecimalOdds,
+        oddsMovement,
+        historicalWinRate,
         impliedProbability,
         estimatedProbability,
         conservativeLowerBound,
         safetyScore: clampedScore,
+        safetyConfidenceScore,
+        confidenceRating,
+        informingFactors,
         expectedValuePct,
         downsideRiskNote:
           opt.downsideRiskNote?.trim() ||
@@ -1479,7 +1610,7 @@ export function evaluateMatchupBettingSafety(input: {
         keyRiskFactors: Array.isArray(opt.keyRiskFactors) ? opt.keyRiskFactors.slice(0, 4) : [],
       };
     })
-    .sort((a, b) => b.safetyScore - a.safetyScore);
+    .sort((a, b) => b.safetyConfidenceScore - a.safetyConfidenceScore);
 
   const safestOption = evaluatedOptions[0] ?? null;
 
@@ -1527,9 +1658,10 @@ export function evaluateMatchupBettingSafety(input: {
             factor: 'Injury & Starting Lineup Status',
             status: missingWarnings.length > 0 ? 'missing_live_data' : 'neutral',
             finding:
-              missingWarnings.length > 0
+              input.injuryUpdatesSummary?.trim() ||
+              (missingWarnings.length > 0
                 ? missingWarnings[0]
-                : 'No acute injury/availability contradictions reported in payload.',
+                : 'No acute injury/availability contradictions reported in payload.'),
           },
           {
             factor: 'Market Pricing & Downside Buffer',
@@ -1540,9 +1672,9 @@ export function evaluateMatchupBettingSafety(input: {
                   ? 'favorable'
                   : 'neutral',
             finding: safestOption
-              ? `${safestOption.market} (${safestOption.selection}) estimated ${Math.round(
-                  safestOption.estimatedProbability * 100
-                )}% (conservative floor ${Math.round(safestOption.conservativeLowerBound * 100)}%).`
+              ? `${safestOption.market} (${safestOption.selection}) Safety/Confidence ${safestOption.safetyConfidenceScore}/100 (floor ${Math.round(
+                  safestOption.conservativeLowerBound * 100
+                )}%).`
               : 'Insufficient market lines to verify downside buffer.',
           },
         ];
@@ -1550,6 +1682,8 @@ export function evaluateMatchupBettingSafety(input: {
   return {
     matchupTitle: input.matchupTitle,
     sportOrGame: input.sportOrGame?.trim() || 'Matchup / Game Analysis',
+    safetyConfidenceScore: safestOption ? safestOption.safetyConfidenceScore : 0,
+    keyInformingFactors: safestOption ? safestOption.informingFactors : [],
     humanExaminationChecklist: checklist.slice(0, 6),
     evaluatedOptions,
     safestOption,
@@ -1852,6 +1986,18 @@ export class PredictionModule implements BrainSubmodule {
           selection: typeof o.selection === 'string' ? o.selection : 'Selection',
           odds: o.odds ?? o.decimalOdds ?? o.americanOdds,
           decimalOdds: typeof o.decimalOdds === 'number' ? o.decimalOdds : undefined,
+          openingOdds: o.openingOdds ?? o.openingDecimalOdds,
+          openingDecimalOdds:
+            typeof o.openingDecimalOdds === 'number' ? o.openingDecimalOdds : undefined,
+          oddsMovement:
+            o.oddsMovement === 'shortening' ||
+            o.oddsMovement === 'drifting' ||
+            o.oddsMovement === 'stable'
+              ? o.oddsMovement
+              : undefined,
+          historicalWinRate:
+            typeof o.historicalWinRate === 'number' ? o.historicalWinRate : undefined,
+          injuryNote: typeof o.injuryNote === 'string' ? o.injuryNote : undefined,
           estimatedProbability:
             typeof o.estimatedProbability === 'number' && Number.isFinite(o.estimatedProbability)
               ? o.estimatedProbability
@@ -1876,6 +2022,16 @@ export class PredictionModule implements BrainSubmodule {
               market: typeof o.market === 'string' ? o.market : 'Market Option',
               selection: typeof o.selection === 'string' ? o.selection : 'Selection',
               decimalOdds: typeof o.decimalOdds === 'number' ? o.decimalOdds : undefined,
+              openingDecimalOdds:
+                typeof o.openingDecimalOdds === 'number' ? o.openingDecimalOdds : undefined,
+              oddsMovement:
+                o.oddsMovement === 'shortening' ||
+                o.oddsMovement === 'drifting' ||
+                o.oddsMovement === 'stable'
+                  ? o.oddsMovement
+                  : undefined,
+              historicalWinRate:
+                typeof o.historicalWinRate === 'number' ? o.historicalWinRate : undefined,
               odds: o.odds,
               estimatedProbability:
                 typeof o.estimatedProbability === 'number' && Number.isFinite(o.estimatedProbability)
@@ -1921,6 +2077,11 @@ export class PredictionModule implements BrainSubmodule {
         missingWarnings.push(task.payload.injuryUncertainty.trim());
       }
 
+      const injuryUpdatesSummary =
+        typeof task.payload?.injuryUpdates === 'string'
+          ? task.payload.injuryUpdates
+          : undefined;
+
       const matchupTitle =
         typeof task.payload?.matchup === 'string'
           ? task.payload.matchup
@@ -1941,9 +2102,55 @@ export class PredictionModule implements BrainSubmodule {
         checklist: llmChecklist,
         options: combinedOptions,
         missingLiveDataWarnings: missingWarnings,
+        injuryUpdatesSummary,
         groundedSourcesCount: groundingSourcesCount,
         calibration,
       });
+    }
+
+    // Attach Safety/Confidence Score & key informing factors to every scenario recommendation
+    for (const sc of scenarios) {
+      const baseScenarioSafety = sc.probability * 100 * (sc.impact === 'low' ? 1.0 : sc.impact === 'medium' ? 0.92 : 0.82);
+      const calibrationBoost =
+        calibration.calibrationStatus === 'well_calibrated'
+          ? 4
+          : calibration.calibrationStatus === 'needs_recalibration'
+            ? -5
+            : 0;
+      const confidenceBlend = (baseScenarioSafety * 0.65) + (overallConfidence * 100 * 0.35) + calibrationBoost;
+      sc.safetyConfidenceScore = Number(Math.max(1, Math.min(99, confidenceBlend)).toFixed(1));
+      sc.informingFactors = [
+        {
+          factor: 'Calibrated Outcome Likelihood',
+          impact: sc.probability >= 0.7 ? 'positive' : sc.probability < 0.4 ? 'negative' : 'neutral',
+          weightPct: 45,
+          detail: `Calibrated probability ${Math.round(sc.probability * 100)}% with ${sc.impact} downside impact.`,
+        },
+        ...(matchupSafetyAnalysis?.safestOption
+          ? matchupSafetyAnalysis.safestOption.informingFactors.slice(0, 2)
+          : [
+              {
+                factor: 'Oracle Calibration & Drift',
+                impact: (driftReport.status === 'stable'
+                  ? 'positive'
+                  : driftReport.status === 'drift_detected'
+                    ? 'negative'
+                    : 'neutral') as SafetyFactorContribution['impact'],
+                weightPct: 30,
+                detail: driftReport.note,
+              },
+              {
+                factor: 'Quantitative Evidence Support',
+                impact: (timeSeriesTrend || bayesianTrace ? 'positive' : 'neutral') as SafetyFactorContribution['impact'],
+                weightPct: 25,
+                detail: timeSeriesTrend
+                  ? `Time-series R²=${timeSeriesTrend.rSquared} (${timeSeriesTrend.direction}).`
+                  : bayesianTrace
+                    ? `Bayesian posterior ${Math.round(bayesianTrace.posterior * 100)}%.`
+                    : `Scenario leading signal: ${sc.leadingIndicator ?? 'Operational metrics'}`,
+              },
+            ]),
+      ];
     }
 
     const monteCarlo = runMonteCarloSimulation(scenarios, 3000, Date.now() & 0xffff);

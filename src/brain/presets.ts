@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { BrainController } from './controller.ts';
 import { GenesisHostAdapter } from './hostAdapter.ts';
-import { GeminiProvider } from './llm/geminiProvider.ts';
+import { createAssistantActionTools } from './integrations.ts';
+import { HybridLLMProvider } from './llm/localProvider.ts';
 import { ActionModule } from './modules/action.ts';
 import { CyberModule } from './modules/cyber.ts';
 import { DecisionModule } from './modules/decision.ts';
@@ -48,8 +49,8 @@ export function createDefaultBrain(options: DefaultBrainOptions = {}): BrainCont
 
   const llm =
     options.llm ??
-    new GeminiProvider({
-      apiKey: options.apiKey,
+    new HybridLLMProvider({
+      geminiApiKey: options.apiKey,
       defaultModel,
     });
 
@@ -91,7 +92,7 @@ export function createDefaultBrain(options: DefaultBrainOptions = {}): BrainCont
 
   const verificationMod = new VerificationModule();
 
-  return new BrainController({
+  const controller = new BrainController({
     llm,
     defaultModel,
     defaultThinkingMode,
@@ -116,6 +117,12 @@ export function createDefaultBrain(options: DefaultBrainOptions = {}): BrainCont
       new LearningModule({ store: learningStore }),
     ],
   });
+
+  for (const assistantTool of createAssistantActionTools()) {
+    controller.registerActionTool(assistantTool);
+  }
+
+  return controller;
 }
 
 /**
