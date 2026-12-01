@@ -353,6 +353,15 @@ export class MemoryModule implements BrainSubmodule {
     ownerUserId?: string
   ): Promise<MemoryRecord[]> {
     await this.pruneExpired();
+    const stored = await this.store.list();
+    const ownedRecords = stored.filter((record) =>
+      ownerUserId ? record.ownerUserId === ownerUserId : !record.ownerUserId
+    );
+
+    // Do not incur a remote embedding call when this memory scope is empty.
+    // Once the user has stored memories, retain the normal hybrid vector + lexical recall.
+    if (ownedRecords.length === 0) return [];
+
     const queryEmbedding = this.runtime?.llm.embed
       ? await this.runtime.llm.embed(queryText)
       : undefined;
