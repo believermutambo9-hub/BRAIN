@@ -1,15 +1,103 @@
-import { useState } from 'react';
-import { ArrowRight, Plus } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowRight, Lightbulb, Plus, X } from 'lucide-react';
 import type {
   CapabilityBoundary,
   CapabilityDescriptor,
   CapabilityDomain,
+  CircuitBreakerSnapshot,
   ModelPerformanceMetric,
+  ModuleLatencyMetric,
   OracleCalibrationStats,
   SubmoduleKind,
   SubmoduleMetadata,
   TelemetrySnapshot,
 } from '../lib/brainClient.ts';
+import {
+  derivePipelinePerformanceTips,
+  deriveSubmodulePerformanceTip,
+  type PerformanceTip,
+  type PerformanceTipSeverity,
+} from '../lib/performanceTips.ts';
+import { SubmoduleHeatmap } from './SubmoduleHeatmap.tsx';
+
+type ModuleStabilityTier = 'healthy' | 'warning' | 'critical' | 'disabled';
+
+interface ModuleStabilityStatus {
+  tier: ModuleStabilityTier;
+  label: string;
+  detail: string;
+  pulseClass: string;
+  dotClass: string;
+  textClass: string;
+}
+
+function deriveModuleStability(
+  mod: SubmoduleMetadata,
+  metric?: ModuleLatencyMetric,
+  cb?: CircuitBreakerSnapshot
+): ModuleStabilityStatus {
+  if (!mod.enabled) {
+    return {
+      tier: 'disabled',
+      label: 'Disabled',
+      detail: 'Submodule is currently disabled.',
+      pulseClass: '',
+      dotClass: 'bg-slate-300',
+      textClass: 'text-slate-400',
+    };
+  }
+
+  const errorRate = metric && metric.calls > 0 ? metric.errors / metric.calls : 0;
+  const p95 = metric?.p95Ms ?? metric?.avgMs ?? 0;
+
+  if (cb?.state === 'open' || metric?.lastStatus === 'error' || errorRate >= 0.25) {
+    const reason =
+      cb?.state === 'open'
+        ? `Circuit breaker open (${cb.consecutiveFailures} consecutive failures)`
+        : metric?.lastStatus === 'error'
+          ? 'Last execution ended in error'
+          : `Elevated error rate (${Math.round(errorRate * 100)}%)`;
+    return {
+      tier: 'critical',
+      label: cb?.state === 'open' ? 'Circuit Open' : 'Degraded (Error)',
+      detail: reason,
+      pulseClass: 'bg-red-400',
+      dotClass: 'bg-red-600',
+      textClass: 'text-red-700',
+    };
+  }
+
+  if (
+    cb?.state === 'half_open' ||
+    (cb?.consecutiveFailures ?? 0) > 0 ||
+    (metric?.errors ?? 0) > 0 ||
+    p95 >= 2500
+  ) {
+    const reason =
+      cb?.state === 'half_open'
+        ? 'Circuit breaker half-open recovery probe'
+        : (metric?.errors ?? 0) > 0
+          ? `${metric?.errors} transient error(s) observed`
+          : `Elevated P95 latency (${p95}ms)`;
+    return {
+      tier: 'warning',
+      label: cb?.state === 'half_open' ? 'Half-Open' : 'Warning',
+      detail: reason,
+      pulseClass: 'bg-amber-400',
+      dotClass: 'bg-amber-500',
+      textClass: 'text-amber-700',
+    };
+  }
+
+  return {
+    tier: 'healthy',
+    label: 'Operational',
+    detail: metric && metric.calls > 0 ? `Healthy across ${metric.calls} call(s)` : 'Ready and enabled',
+    pulseClass: 'bg-emerald-400',
+    dotClass: 'bg-emerald-500',
+    textClass: 'text-emerald-700',
+  };
+}
 
 interface ArchitectureViewProps {
   modules: SubmoduleMetadata[];
@@ -142,6 +230,41 @@ const MODULE_CONTRACTS: Record<SubmoduleKind, ModuleContractSpec> = {
   },
 };
 
+const TIP_THEME: Record<
+  PerformanceTipSeverity,
+  {
+    overlayBox: string;
+    badge: string;
+    headline: string;
+    body: string;
+  }
+> = {
+  critical: {
+    overlayBox: 'bg-red-50/90 border-red-200',
+    badge: 'text-red-800 bg-red-100/80 border-red-200',
+    headline: 'text-red-900',
+    body: 'text-red-800',
+  },
+  warning: {
+    overlayBox: 'bg-amber-50/90 border-amber-200',
+    badge: 'text-amber-800 bg-amber-100/80 border-amber-200',
+    headline: 'text-amber-900',
+    body: 'text-amber-800',
+  },
+  healthy: {
+    overlayBox: 'bg-emerald-50/70 border-emerald-200',
+    badge: 'text-emerald-800 bg-emerald-100/70 border-emerald-200',
+    headline: 'text-emerald-900',
+    body: 'text-emerald-800',
+  },
+  idle: {
+    overlayBox: 'bg-slate-50 border-slate-200',
+    badge: 'text-slate-700 bg-slate-100 border-slate-200',
+    headline: 'text-slate-800',
+    body: 'text-slate-600',
+  },
+};
+
 export function ArchitectureView({
   modules,
   capabilities,
@@ -152,6 +275,7 @@ export function ArchitectureView({
   onRegisterCapability,
 }: ArchitectureViewProps) {
   const [focusedKind, setFocusedKind] = useState<SubmoduleKind>('intelligence');
+  const [showPerformanceTips, setShowPerformanceTips] = useState(false);
   const [capName, setCapName] = useState('');
   const [capDomain, setCapDomain] = useState<CapabilityDomain>('external');
   const [capBoundary, setCapBoundary] = useState<CapabilityBoundary>('external_tool_required');
@@ -161,6 +285,29 @@ export function ArchitectureView({
 
   const focusedMeta = modules.find((m) => m.kind === focusedKind) ?? modules[0];
   const spec = MODULE_CONTRACTS[focusedKind];
+
+  const prioritizedTips = useMemo(
+    () => derivePipelinePerformanceTips(modules, telemetry, modelPerformance),
+    [modules, telemetry, modelPerformance]
+  );
+
+  const tipsByKind = useMemo(() => {
+    const map = new Map<SubmoduleKind, PerformanceTip>();
+    for (const tip of prioritizedTips) {
+      map.set(tip.kind, tip);
+    }
+    return map;
+  }, [prioritizedTips]);
+
+  const attentionTips = useMemo(
+    () => prioritizedTips.filter((t) => t.severity === 'critical' || t.severity === 'warning'),
+    [prioritizedTips]
+  );
+
+  const focusedTip = focusedMeta
+    ? tipsByKind.get(focusedMeta.kind) ??
+      deriveSubmodulePerformanceTip(focusedMeta, telemetry, modelPerformance)
+    : null;
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -322,20 +469,140 @@ export function ArchitectureView({
 
         {/* 15 Pluggable Submodules Grid */}
         <div className="border-t border-slate-100 pt-6">
-          <h2 className="text-xs font-semibold text-slate-500 mb-3">
-            Pluggable 15-Engine Pipeline (select a module to inspect its contract &amp; live telemetry)
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <h2 className="text-xs font-semibold text-slate-500">
+              Pluggable 15-Engine Pipeline (select a module to inspect its contract &amp; live telemetry)
+            </h2>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-500 tabular-nums">
+              {(() => {
+                const statuses = modules.map((mod) =>
+                  deriveModuleStability(
+                    mod,
+                    telemetry?.moduleLatenciesMs?.[mod.kind],
+                    telemetry?.circuitBreakers?.[mod.kind]
+                  )
+                );
+                const healthyCount = statuses.filter((s) => s.tier === 'healthy').length;
+                const warnCount = statuses.filter((s) => s.tier === 'warning').length;
+                const critCount = statuses.filter((s) => s.tier === 'critical').length;
+                return (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                      {healthyCount} operational
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                    <span className={warnCount > 0 ? 'inline-flex items-center gap-1.5 text-amber-700 font-semibold' : 'inline-flex items-center gap-1.5'}>
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                      {warnCount} warning
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                    <span className={critCount > 0 ? 'inline-flex items-center gap-1.5 text-red-700 font-semibold' : 'inline-flex items-center gap-1.5'}>
+                      <span className="h-1.5 w-1.5 rounded-full bg-red-600" aria-hidden="true" />
+                      {critCount} critical
+                    </span>
+                  </>
+                );
+              })()}
+              <button
+                type="button"
+                aria-pressed={showPerformanceTips}
+                onClick={() => setShowPerformanceTips((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-sans text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  showPerformanceTips
+                    ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <Lightbulb className="w-3.5 h-3.5" />
+                <span>Performance Tips</span>
+                {attentionTips.length > 0 && (
+                  <span
+                    className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                      showPerformanceTips
+                        ? 'bg-blue-500 text-white'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {attentionTips.length}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {showPerformanceTips && (
+            <div
+              role="region"
+              aria-label="Performance Tips Stability Overlay"
+              className="mb-4 rounded-md border border-blue-200 bg-blue-50/60 p-4 space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Lightbulb className="w-4 h-4 text-blue-700 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">
+                      Performance &amp; Stability Advisor Overlay Active
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {attentionTips.length > 0
+                        ? `${attentionTips.length} submodule(s) show latency drift, tail variance, or error pressure in recent telemetry trends.`
+                        : telemetry && telemetry.totalTasks > 0
+                          ? `All active submodules are operating within nominal latency and error bounds across ${telemetry.totalTasks} recorded task(s).`
+                          : 'No live execution runs recorded yet — baseline recommendations are overlaid on each engine.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPerformanceTips(false)}
+                  aria-label="Close Performance Tips overlay"
+                  className="p-1 text-slate-500 hover:text-slate-800 rounded transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {attentionTips.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {attentionTips.map((tip) => (
+                    <button
+                      key={tip.kind}
+                      type="button"
+                      onClick={() => setFocusedKind(tip.kind)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                        tip.severity === 'critical'
+                          ? 'bg-red-50 border-red-200 text-red-800 hover:bg-red-100'
+                          : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      <span>{tip.moduleName}</span>
+                      <span className="font-mono opacity-80">· {tip.trendLabel}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {modules.map((mod, idx) => {
               const active = focusedKind === mod.kind;
               const metric = telemetry?.moduleLatenciesMs?.[mod.kind];
               const cb = telemetry?.circuitBreakers?.[mod.kind];
+              const stability = deriveModuleStability(mod, metric, cb);
+              const tip = tipsByKind.get(mod.kind);
+              const tipStyle = tip ? TIP_THEME[tip.severity] : null;
               return (
                 <button
                   key={mod.kind}
                   type="button"
                   onClick={() => setFocusedKind(mod.kind)}
-                  className={`text-left p-4 rounded-md border transition-colors cursor-pointer flex flex-col justify-between ${
+                  className={`relative text-left p-4 rounded-md border transition-colors cursor-pointer flex flex-col justify-between ${
                     active
                       ? 'border-blue-600 bg-blue-50/50'
                       : 'border-slate-200 bg-white hover:border-slate-300'
@@ -347,23 +614,21 @@ export function ArchitectureView({
                         Stage {String(idx + 1).padStart(2, '0')}
                       </span>
                       <span
-                        className={`text-xs font-medium ${
-                          cb?.state === 'open'
-                            ? 'text-red-700'
-                            : cb?.state === 'half_open'
-                              ? 'text-amber-700'
-                              : mod.enabled
-                                ? 'text-emerald-700'
-                                : 'text-slate-400'
-                        }`}
+                        title={stability.detail}
+                        aria-label={`${mod.name} status: ${stability.label} — ${stability.detail}`}
+                        className={`inline-flex items-center gap-1.5 text-xs font-medium ${stability.textClass}`}
                       >
-                        {cb?.state === 'open'
-                          ? 'Circuit Open'
-                          : cb?.state === 'half_open'
-                            ? 'Circuit Half-Open'
-                            : mod.enabled
-                              ? 'Enabled'
-                              : 'Disabled'}
+                        <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                          {stability.pulseClass && (
+                            <span
+                              className={`animate-ping motion-reduce:animate-none absolute inline-flex h-full w-full rounded-full opacity-60 ${stability.pulseClass}`}
+                            />
+                          )}
+                          <span
+                            className={`relative inline-flex rounded-full h-2 w-2 ${stability.dotClass}`}
+                          />
+                        </span>
+                        <span>{stability.label}</span>
                       </span>
                     </div>
                     <div className="mt-1 font-display text-base font-semibold text-slate-900">
@@ -371,6 +636,26 @@ export function ArchitectureView({
                     </div>
                     <p className="mt-1 text-xs text-slate-600 leading-relaxed">{mod.description}</p>
                   </div>
+
+                  {showPerformanceTips && tip && tipStyle && (
+                    <div
+                      className={`mt-3 rounded border px-2.5 py-2 space-y-1 ${tipStyle.overlayBox}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[11px] font-semibold leading-tight ${tipStyle.headline}`}>
+                          {tip.headline}
+                        </span>
+                        <span
+                          className={`font-mono text-[10px] px-1.5 py-0.5 rounded border shrink-0 tabular-nums ${tipStyle.badge}`}
+                        >
+                          {tip.trendLabel}
+                        </span>
+                      </div>
+                      <p className={`text-[11px] leading-snug ${tipStyle.body}`}>
+                        {tip.actionableAdvice}
+                      </p>
+                    </div>
+                  )}
 
                   <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between font-mono text-[11px] text-slate-500 tabular-nums">
                     <span>
@@ -388,6 +673,15 @@ export function ArchitectureView({
           </div>
         </div>
       </div>
+
+      {/* D3 Submodule Activity & Performance Heatmap */}
+      <SubmoduleHeatmap
+        modules={modules}
+        telemetry={telemetry}
+        focusedKind={focusedKind}
+        onSelectModule={setFocusedKind}
+        onInspectInWorkbench={onSelectInWorkbench}
+      />
 
       {/* Selected Submodule Contract Detail */}
       {focusedMeta && (
@@ -409,6 +703,58 @@ export function ArchitectureView({
               Inspect in Workbench
             </button>
           </div>
+
+          {showPerformanceTips && focusedTip && (
+            <div className={`rounded-md border p-4 space-y-2.5 ${TIP_THEME[focusedTip.severity].overlayBox}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lightbulb className="w-4 h-4 text-slate-700 shrink-0" />
+                  <span className={`text-xs font-semibold ${TIP_THEME[focusedTip.severity].headline}`}>
+                    Stability Trend Advice — {focusedTip.headline}
+                  </span>
+                </div>
+                <span
+                  className={`font-mono text-[11px] px-2 py-0.5 rounded border tabular-nums ${TIP_THEME[focusedTip.severity].badge}`}
+                >
+                  {focusedTip.trendLabel}
+                </span>
+              </div>
+              <p className={`text-xs leading-relaxed ${TIP_THEME[focusedTip.severity].body}`}>
+                {focusedTip.actionableAdvice}
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-black/10 font-mono text-[11px] tabular-nums">
+                <div>
+                  <span className="text-slate-500 block font-sans">Avg / P95</span>
+                  <span className="font-semibold text-slate-900">
+                    {focusedTip.metrics.avgMs}ms / {focusedTip.metrics.p95Ms}ms
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block font-sans">Latency Trend</span>
+                  <span className="font-semibold text-slate-900">
+                    {focusedTip.metrics.latencyTrendPct !== null
+                      ? `${focusedTip.metrics.latencyTrendPct > 0 ? '+' : ''}${focusedTip.metrics.latencyTrendPct}%`
+                      : 'n/a'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block font-sans">Tail Ratio (P95/Avg)</span>
+                  <span className="font-semibold text-slate-900">
+                    {focusedTip.metrics.tailRatio !== null ? `${focusedTip.metrics.tailRatio}x` : 'n/a'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block font-sans">Error / Skip Rate</span>
+                  <span className="font-semibold text-slate-900">
+                    {focusedTip.metrics.errorRatePct}% err ·{' '}
+                    {focusedTip.metrics.recentSkipPct !== null
+                      ? `${focusedTip.metrics.recentSkipPct}% skip`
+                      : '0% skip'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
             <div>

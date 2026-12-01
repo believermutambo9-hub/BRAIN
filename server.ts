@@ -28,9 +28,12 @@ import {
   type BulkAccountOperation,
   type CapabilityBoundary,
   type CapabilityDomain,
+  type ChatTurnMessage,
   type CyberSector,
   type CyberSeverity,
   type HumanPrivacySettings,
+  type ImageAspectRatio,
+  type ImageResolutionSize,
   type InteractionStyle,
   type IocKind,
   type MultimodalAttachment,
@@ -41,6 +44,7 @@ import {
   type SubmoduleKind,
   type ThinkingMode,
   type UserRole,
+  type VideoAspectRatio,
 } from './src/brain/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -82,6 +86,44 @@ const VALID_BOUNDARIES = new Set<CapabilityBoundary>([
   'external_tool_required',
   'permission_required',
 ]);
+const VALID_IMAGE_ASPECT_RATIOS = new Set<ImageAspectRatio>([
+  '1:1',
+  '3:4',
+  '4:3',
+  '9:16',
+  '16:9',
+  '1:4',
+  '1:8',
+  '4:1',
+  '8:1',
+]);
+const VALID_IMAGE_SIZES = new Set<ImageResolutionSize>(['1K', '2K', '4K']);
+const VALID_VIDEO_ASPECT_RATIOS = new Set<VideoAspectRatio>(['16:9', '9:16']);
+
+function parseUserLocation(
+  raw: unknown
+): { ok: true; value?: { latitude: number; longitude: number } } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Field "userLocation" must be an object with latitude and longitude.' };
+  }
+  const rec = raw as Record<string, unknown>;
+  const lat = rec.latitude;
+  const lng = rec.longitude;
+  if (
+    typeof lat !== 'number' ||
+    typeof lng !== 'number' ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return { ok: false, error: 'Field "userLocation" must contain valid latitude (-90..90) and longitude (-180..180).' };
+  }
+  return { ok: true, value: { latitude: lat, longitude: lng } };
+}
 
 const genesis = createGenesisHostIntegration({
   defaultModel: 'gemini-4-hydrogen',
@@ -233,6 +275,20 @@ function parseBrainTask(body: unknown): { ok: true; task: BrainTask } | { ok: fa
     groundWithSearch = record.groundWithSearch;
   }
 
+  let groundWithMaps: boolean | undefined;
+  if (record.groundWithMaps !== undefined) {
+    if (typeof record.groundWithMaps !== 'boolean') {
+      return { ok: false, error: 'Field "groundWithMaps" must be a boolean.' };
+    }
+    groundWithMaps = record.groundWithMaps;
+  }
+
+  const parsedLocation = parseUserLocation(record.userLocation);
+  if (!parsedLocation.ok) {
+    return parsedLocation;
+  }
+  const userLocation = parsedLocation.value;
+
   let verifyIndependently: boolean | undefined;
   if (record.verifyIndependently !== undefined) {
     if (typeof record.verifyIndependently !== 'boolean') {
@@ -297,6 +353,8 @@ function parseBrainTask(body: unknown): { ok: true; task: BrainTask } | { ok: fa
       maxRefinementCycles,
       minConfidence,
       groundWithSearch,
+      groundWithMaps,
+      userLocation,
       verifyIndependently,
       permissionsGranted,
       approvedActionIds,
@@ -315,7 +373,7 @@ function formatApiError(err: unknown): { status: number; message: string } {
       message: 'API key rejected or missing permissions. Check GEMINI_API_KEY in Settings > Secrets.',
     };
   }
-  if (lower.includes('resource_exhausted') || lower.includes('429')) {
+  if (lower.includes('resource_exhausted') || lower.includes('over_query_limit') || lower.includes('429')) {
     return {
       status: 429,
       message:
@@ -330,7 +388,7 @@ function formatApiError(err: unknown): { status: number; message: string } {
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   // --- GENESIS Brain API Routes ---
 
@@ -519,6 +577,215 @@ async function startServer(): Promise<void> {
       res.end();
     } finally {
       unsubscribe();
+    }
+  });
+
+  // --- GENESIS Multimodal, Maps Grounding & Chat Studio Routes ---
+
+  app.post('/api/brain/ground/search', async (req: Request, res: Response) => {
+    const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+    if (!query || query.length > 4000) {
+      res.status(400).json({ error: 'Field "query" is required (1..4000 chars).' });
+      return;
+    }
+    const model =
+      typeof req.body?.model === 'string' && VALID_MODELS.has(req.body.model as BrainModel)
+        ? (req.body.model as BrainModel)
+        : undefined;
+    try {
+      const result = await genesis.searchGround(query, model);
+      res.json(result);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/brain/ground/maps', async (req: Request, res: Response) => {
+    const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+    if (!query || query.length > 4000) {
+      res.status(400).json({ error: 'Field "query" is required (1..4000 chars).' });
+      return;
+    }
+    const parsedLoc = parseUserLocation(req.body?.userLocation);
+    if (!parsedLoc.ok) {
+      res.status(400).json({ error: parsedLoc.error });
+      return;
+    }
+    const model =
+      typeof req.body?.model === 'string' && VALID_MODELS.has(req.body.model as BrainModel)
+        ? (req.body.model as BrainModel)
+        : undefined;
+    try {
+      const result = await genesis.mapsGround(query, parsedLoc.value, model);
+      res.json(result);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/brain/audio/transcribe', async (req: Request, res: Response) => {
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 500) : undefined;
+    if (!dataBase64 || dataBase64.length > 20_000_000) {
+      res.status(400).json({ error: 'Field "dataBase64" is required and must be under ~15 MB.' });
+      return;
+    }
+    if (!/^audio\/[a-z0-9.+-]+(?:;\s*codecs=[a-z0-9.,_-]+)?$/i.test(mimeType)) {
+      res.status(400).json({ error: 'Field "mimeType" must be a valid audio/* MIME type.' });
+      return;
+    }
+    // Strip codec parameters like ';codecs=opus' for widest Gemini inlineData compatibility if simple container
+    const cleanMime = mimeType.split(';')[0].trim();
+    try {
+      const result = await genesis.transcribeAudio({
+        dataBase64,
+        mimeType: cleanMime,
+        prompt,
+      });
+      res.json(result);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/brain/image/generate', async (req: Request, res: Response) => {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt || prompt.length > 4000) {
+      res.status(400).json({ error: 'Field "prompt" is required (1..4000 chars).' });
+      return;
+    }
+    const imageBase64 =
+      typeof req.body?.imageBase64 === 'string' && req.body.imageBase64.trim()
+        ? req.body.imageBase64.trim()
+        : undefined;
+    const imageMimeType =
+      typeof req.body?.imageMimeType === 'string' && /^image\/[a-z0-9.+-]+$/i.test(req.body.imageMimeType.trim())
+        ? req.body.imageMimeType.trim()
+        : 'image/png';
+    if (imageBase64 && imageBase64.length > 15_000_000) {
+      res.status(400).json({ error: 'Uploaded image exceeds maximum payload size.' });
+      return;
+    }
+    const aspectRatioRaw =
+      typeof req.body?.aspectRatio === 'string' ? req.body.aspectRatio.trim() : '1:1';
+    if (!VALID_IMAGE_ASPECT_RATIOS.has(aspectRatioRaw as ImageAspectRatio)) {
+      res.status(400).json({ error: 'Invalid "aspectRatio" for image generation.' });
+      return;
+    }
+    const imageSizeRaw = typeof req.body?.imageSize === 'string' ? req.body.imageSize.trim() : '1K';
+    if (!VALID_IMAGE_SIZES.has(imageSizeRaw as ImageResolutionSize)) {
+      res.status(400).json({ error: 'Field "imageSize" must be one of 1K, 2K, 4K.' });
+      return;
+    }
+    const useSearchGrounding = Boolean(req.body?.useSearchGrounding);
+
+    try {
+      const result = await genesis.generateOrEditImage({
+        prompt,
+        imageBase64,
+        imageMimeType,
+        aspectRatio: aspectRatioRaw as ImageAspectRatio,
+        imageSize: imageSizeRaw as ImageResolutionSize,
+        useSearchGrounding,
+      });
+      res.json(result);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/brain/video/generate', async (req: Request, res: Response) => {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt || prompt.length > 4000) {
+      res.status(400).json({ error: 'Field "prompt" is required (1..4000 chars).' });
+      return;
+    }
+    const aspectRatioRaw =
+      typeof req.body?.aspectRatio === 'string' ? req.body.aspectRatio.trim() : '16:9';
+    if (!VALID_VIDEO_ASPECT_RATIOS.has(aspectRatioRaw as VideoAspectRatio)) {
+      res.status(400).json({ error: 'Field "aspectRatio" must be "16:9" or "9:16".' });
+      return;
+    }
+    const imageBase64 =
+      typeof req.body?.imageBase64 === 'string' && req.body.imageBase64.trim()
+        ? req.body.imageBase64.trim()
+        : undefined;
+    const imageMimeType =
+      typeof req.body?.imageMimeType === 'string' && /^image\/[a-z0-9.+-]+$/i.test(req.body.imageMimeType.trim())
+        ? req.body.imageMimeType.trim()
+        : 'image/png';
+    if (imageBase64 && imageBase64.length > 15_000_000) {
+      res.status(400).json({ error: 'Uploaded starting image exceeds maximum payload size.' });
+      return;
+    }
+
+    try {
+      const result = await genesis.generateVideo({
+        prompt,
+        imageBase64,
+        imageMimeType,
+        aspectRatio: aspectRatioRaw as VideoAspectRatio,
+      });
+      res.json(result);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/brain/chat', async (req: Request, res: Response) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!message || message.length > 16000) {
+      res.status(400).json({ error: 'Field "message" is required (1..16000 chars).' });
+      return;
+    }
+    const model =
+      typeof req.body?.model === 'string' && VALID_MODELS.has(req.body.model as BrainModel)
+        ? (req.body.model as BrainModel)
+        : undefined;
+    const thinkingMode =
+      typeof req.body?.thinkingMode === 'string' && VALID_MODES.has(req.body.thinkingMode as ThinkingMode)
+        ? (req.body.thinkingMode as ThinkingMode)
+        : undefined;
+    const systemInstruction =
+      typeof req.body?.systemInstruction === 'string'
+        ? req.body.systemInstruction.trim().slice(0, 4000)
+        : undefined;
+
+    const historyRaw = Array.isArray(req.body?.history) ? req.body.history : [];
+    const history: ChatTurnMessage[] = [];
+    for (const item of historyRaw.slice(-40)) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        (item.role === 'user' || item.role === 'model') &&
+        typeof item.text === 'string' &&
+        item.text.trim()
+      ) {
+        history.push({
+          role: item.role,
+          text: item.text.slice(0, 16000),
+        });
+      }
+    }
+
+    try {
+      const result = await genesis.sendChatTurn({
+        model,
+        thinkingMode,
+        systemInstruction,
+        history,
+        message,
+      });
+      res.json(result);
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 

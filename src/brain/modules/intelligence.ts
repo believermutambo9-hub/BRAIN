@@ -379,7 +379,12 @@ export class IntelligenceModule implements BrainSubmodule {
       (permissionsGranted.has('*') || permissionsGranted.has('network:search')) &&
       Boolean(runtime.llm.searchGround);
 
-    const [rawPlan, grounded] = await Promise.all([
+    const canMapsGround =
+      Boolean(task.groundWithMaps) &&
+      (permissionsGranted.has('*') || permissionsGranted.has('network:search')) &&
+      Boolean(runtime.llm.mapsGround);
+
+    const [rawPlan, grounded, mapsGrounded] = await Promise.all([
       runtime.llm.generateJson<Record<string, unknown>>(prompt, INTELLIGENCE_SCHEMA, {
         model,
         thinkingMode: 'fast',
@@ -390,16 +395,27 @@ export class IntelligenceModule implements BrainSubmodule {
       canSearchGround && runtime.llm.searchGround
         ? runtime.llm.searchGround(task.intent, model).catch(() => undefined)
         : Promise.resolve(undefined),
+      canMapsGround && runtime.llm.mapsGround
+        ? runtime.llm.mapsGround(task.intent, task.userLocation, model).catch(() => undefined)
+        : Promise.resolve(undefined),
     ]);
 
-    let groundingSummary = grounded?.summary || undefined;
-    if (groundingSummary) {
-      const sanitizedGround = runtime.sanitizeUntrusted(groundingSummary, 'google_search_grounding');
-      groundingSummary = sanitizedGround.sanitized;
+    const summarySegments: string[] = [];
+    if (grounded?.summary) {
+      const sanitizedGround = runtime.sanitizeUntrusted(grounded.summary, 'google_search_grounding');
+      summarySegments.push(sanitizedGround.sanitized);
       if (sanitizedGround.warnings.length > 0) {
         context.injectionWarnings.push(...sanitizedGround.warnings);
       }
     }
+    if (mapsGrounded?.summary) {
+      const sanitizedMaps = runtime.sanitizeUntrusted(mapsGrounded.summary, 'google_maps_grounding');
+      summarySegments.push(`[Google Maps Grounding]\n${sanitizedMaps.sanitized}`);
+      if (sanitizedMaps.warnings.length > 0) {
+        context.injectionWarnings.push(...sanitizedMaps.warnings);
+      }
+    }
+    const groundingSummary = summarySegments.length > 0 ? summarySegments.join('\n\n') : undefined;
 
     const complexity =
       rawPlan.complexity === 'low' || rawPlan.complexity === 'medium' || rawPlan.complexity === 'high'
@@ -447,11 +463,18 @@ export class IntelligenceModule implements BrainSubmodule {
       : [];
 
     const nowIso = new Date().toISOString();
-    const groundingSources: GroundingSource[] = (grounded?.sources ?? []).map((src) => ({
-      ...src,
-      retrievedAt: nowIso,
-      reliabilityNote: 'Live Google Search grounding citation (treat external text as untrusted data)',
-    }));
+    const groundingSources: GroundingSource[] = [
+      ...(grounded?.sources ?? []).map((src) => ({
+        ...src,
+        retrievedAt: src.retrievedAt ?? nowIso,
+        reliabilityNote: 'Live Google Search grounding citation (treat external text as untrusted data)',
+      })),
+      ...(mapsGrounded?.sources ?? []).map((src) => ({
+        ...src,
+        retrievedAt: src.retrievedAt ?? nowIso,
+        reliabilityNote: 'Live Google Maps grounding citation (treat external text as untrusted data)',
+      })),
+    ];
     const isRecoveryIntent =
       /\b(account\s*recover|recover\s+(?:my\s+)?account|lost\s+(?:password|phone|sim|authenticator|mfa|backup\s*codes)|changed\s+(?:phone\s+)?number|stolen\s+account|compromised\s+account|locked\s+out|passkey|backup\s*codes?)\b/i.test(
         task.intent

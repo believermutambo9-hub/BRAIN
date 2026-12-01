@@ -432,8 +432,37 @@ export class MemoryModule implements BrainSubmodule {
       ttlHours: 720,
     });
 
+    const savedRecords: MemoryRecord[] = [record];
     context.storedMemories.push(record);
-    return [record];
+
+    if (
+      context.reasoning.confidence >= 0.85 &&
+      context.verificationReport?.passed &&
+      context.reasoning.causalChain.length > 0
+    ) {
+      const causalSummary = `Verified causal pattern (${context.intelligence?.primaryDomain ?? 'reasoning'}): ${context.reasoning.causalChain.slice(0, 2).join(' ; ')}`;
+      const semanticRecord = await this.remember({
+        content: causalSummary,
+        category: 'semantic',
+        tags: [
+          'causal_pattern',
+          context.intelligence?.primaryDomain ?? 'reasoning',
+          ...(context.intelligence?.entities.slice(0, 3) ?? []),
+        ],
+        importance: Math.min(0.95, context.reasoning.confidence),
+        sessionId: context.task.context?.sessionId,
+        projectId: context.task.context?.projectId,
+        source: `task:${context.task.id}:causal`,
+        sourceTaskId: context.task.id,
+        ttlHours: 2160,
+      });
+      if (semanticRecord.id !== record.id) {
+        savedRecords.push(semanticRecord);
+        context.storedMemories.push(semanticRecord);
+      }
+    }
+
+    return savedRecords;
   }
 
   async getState(): Promise<Record<string, unknown>> {

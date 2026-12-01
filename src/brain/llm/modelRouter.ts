@@ -1,12 +1,21 @@
 import { createHash } from 'node:crypto';
 import type {
+  AudioTranscriptionResult,
   BrainModel,
+  ChatTurnRequest,
+  ChatTurnResponse,
+  GroundedMapsResponse,
   GroundedSearchResponse,
+  ImageAspectRatio,
+  ImageGenerationResult,
+  ImageResolutionSize,
   LLMGenerateOptions,
   LLMProvider,
   ModelCollaborationComparison,
   ModelPerformanceMetric,
   ThinkingMode,
+  VideoAspectRatio,
+  VideoGenerationResult,
 } from '../types.ts';
 import type { TelemetryMonitor } from '../telemetry.ts';
 
@@ -487,6 +496,61 @@ export class ModelRouter implements LLMProvider {
       return { summary: '', sources: [] };
     }
     return this.primary.searchGround(query, model);
+  }
+
+  async mapsGround(
+    query: string,
+    userLocation?: { latitude: number; longitude: number },
+    model?: BrainModel
+  ): Promise<GroundedMapsResponse> {
+    if (!this.primary.mapsGround) {
+      return { summary: '', sources: [], places: [] };
+    }
+    return this.primary.mapsGround(query, userLocation, model);
+  }
+
+  async transcribeAudio(input: {
+    dataBase64: string;
+    mimeType: string;
+    prompt?: string;
+  }): Promise<AudioTranscriptionResult> {
+    if (!this.primary.transcribeAudio) {
+      throw new Error('Audio transcription provider method is not configured.');
+    }
+    return this.primary.transcribeAudio(input);
+  }
+
+  async generateOrEditImage(input: {
+    prompt: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+    aspectRatio?: ImageAspectRatio;
+    imageSize?: ImageResolutionSize;
+    useSearchGrounding?: boolean;
+  }): Promise<ImageGenerationResult> {
+    if (!this.primary.generateOrEditImage) {
+      throw new Error('Image generation provider method is not configured.');
+    }
+    return this.primary.generateOrEditImage(input);
+  }
+
+  async generateVideo(input: {
+    prompt: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+    aspectRatio: VideoAspectRatio;
+  }): Promise<VideoGenerationResult> {
+    if (!this.primary.generateVideo) {
+      throw new Error('Video generation provider method is not configured.');
+    }
+    return this.primary.generateVideo(input);
+  }
+
+  async chatTurn(request: ChatTurnRequest): Promise<ChatTurnResponse> {
+    if (!this.primary.chatTurn) {
+      throw new Error('Multi-turn chat provider method is not configured.');
+    }
+    return this.primary.chatTurn(request);
   }
 }
 

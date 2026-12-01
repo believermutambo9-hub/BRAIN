@@ -38,10 +38,12 @@ import type {
   ModelCollaborationComparison,
   ModelPerformanceMetric,
   OracleCalibrationStats,
+  RefinementCycleSnapshot,
   SubmoduleContext,
   SubmoduleKind,
   SubmoduleMetadata,
   SubmoduleResult,
+  TelemetryRunSummary,
   TelemetrySnapshot,
   ThinkingMode,
   UserRole,
@@ -70,13 +72,6 @@ export const PIPELINE_ORDER: readonly SubmoduleKind[] = [
   'verification',
   'evolution',
   'learning',
-];
-
-const REFINEMENT_LOOP_STAGES: readonly SubmoduleKind[] = [
-  'reasoning',
-  'prediction',
-  'decision',
-  'action',
 ];
 
 const CRITICAL_MODULES = new Set<SubmoduleKind>([
@@ -896,7 +891,9 @@ export class BrainController implements BrainRuntime {
 
   private buildMetaIntelligenceReport(
     context: SubmoduleContext,
-    maxCycles: number
+    maxCycles: number,
+    refinementTrajectory: RefinementCycleSnapshot[],
+    domainReroutedFrom?: BrainModel
   ): MetaIntelligenceReport {
     const evolutionMod = this.getModule<EvolutionModule>('evolution');
     const benchmarkScoreUsed = evolutionMod?.getLastBenchmark()?.score ?? null;
@@ -905,6 +902,13 @@ export class BrainController implements BrainRuntime {
     const unresolvedMajor = (context.collaboration?.disagreements ?? []).filter(
       (d) => d.resolutionStatus === 'unresolved_uncertainty' && d.severity === 'major'
     ).length;
+
+    const firstConfidence = refinementTrajectory[0]?.confidence;
+    const lastConfidence = refinementTrajectory[refinementTrajectory.length - 1]?.confidence;
+    const convergenceDelta =
+      typeof firstConfidence === 'number' && typeof lastConfidence === 'number'
+        ? Number((lastConfidence - firstConfidence).toFixed(3))
+        : 0;
 
     const qualityScore = Number(
       Math.max(
@@ -922,6 +926,7 @@ export class BrainController implements BrainRuntime {
       selectedStrategy:
         context.intelligence?.selectedStrategy ?? 'first_principles_decomposition',
       allocatedModel: context.model,
+      domainReroutedFrom,
       allocatedMode: context.thinkingMode,
       refinementBudget: maxCycles,
       reasoningMethodsSelected: context.reasoning?.reasoningModesUsed ?? ['deductive'],
@@ -930,6 +935,8 @@ export class BrainController implements BrainRuntime {
       benchmarkScoreUsed,
       calibrationStatusUsed,
       weakConclusionReconsidered: context.critiques.length > 0,
+      convergenceDelta,
+      refinementTrajectory,
       qualityScore,
     };
   }
@@ -1229,7 +1236,9 @@ export class BrainController implements BrainRuntime {
       hasMultimodal: Boolean(taskInput.attachments && taskInput.attachments.length > 0),
       permissionsGranted,
     });
-    const model: BrainModel = routeSelection.model;
+    let model: BrainModel = routeSelection.model;
+    let routeReason = routeSelection.reason;
+    let domainReroutedFrom: BrainModel | undefined;
 
     const maxCycles = Math.min(
       3,
@@ -1312,6 +1321,33 @@ export class BrainController implements BrainRuntime {
     // Phase 1A: Intelligence Planning
     await this.runStage('intelligence', context, requestedTargets, trace, markError);
 
+    // Dynamic Domain-Adaptive Model Re-Routing once primaryDomain is classified
+    if (!taskInput.model && context.intelligence?.primaryDomain) {
+      const domainRoute = this.router.selectOptimalModel({
+        defaultModel: this.defaultModel,
+        thinkingMode,
+        domain: context.intelligence.primaryDomain,
+        hasMultimodal:
+          Boolean(taskInput.attachments && taskInput.attachments.length > 0) ||
+          Boolean(context.multimodalAnalysis?.requiresMultimodalModel),
+        permissionsGranted,
+      });
+      if (domainRoute.model !== model) {
+        domainReroutedFrom = model;
+        model = domainRoute.model;
+        context.model = model;
+        routeReason = domainRoute.reason;
+        this.logAudit({
+          event: 'routing:domain_adaptive',
+          actor: 'brain-controller',
+          role,
+          taskId,
+          detail: `Re-routed ${domainReroutedFrom} -> ${model} for domain "${context.intelligence.primaryDomain}".`,
+          severity: 'info',
+        });
+      }
+    }
+
     // Phase 1B: Parallel Memory Recall + Human Behavior & Social Context
     await Promise.all([
       this.runStage('memory', context, requestedTargets, trace, markError),
@@ -1327,25 +1363,41 @@ export class BrainController implements BrainRuntime {
     // Phase 1D: Phoenix Recovery (uses cyberAssessment + humanSocial)
     await this.runStage('phoenix_recovery', context, requestedTargets, trace, markError);
 
-    // Phase 2: Reasoning -> Oracle Prediction -> Strategic Decision -> Action Refinement Loop
+    // Phase 2: Reasoning -> Oracle Prediction -> (Strategic Decision || Action Execution) Refinement Loop
     let completedCycles = 0;
     const priorDisagreements: EngineDisagreement[] = [];
+    const refinementTrajectory: RefinementCycleSnapshot[] = [];
     for (let cycle = 1; cycle <= maxCycles; cycle++) {
+      const cycleStart = Date.now();
       context.cycle = cycle;
       completedCycles = cycle;
 
-      for (const stage of REFINEMENT_LOOP_STAGES) {
-        await this.runStage(stage, context, requestedTargets, trace, markError);
-      }
+      await this.runStage('reasoning', context, requestedTargets, trace, markError);
+      await this.runStage('prediction', context, requestedTargets, trace, markError);
+      await Promise.all([
+        this.runStage('decision', context, requestedTargets, trace, markError),
+        this.runStage('action', context, requestedTargets, trace, markError),
+      ]);
 
-      for (const d of this.detectFourEngineDisagreements(context)) {
+      const cycleDisagreements = this.detectFourEngineDisagreements(context);
+      for (const d of cycleDisagreements) {
         if (!priorDisagreements.some((p) => p.id === d.id)) {
           priorDisagreements.push(d);
         }
       }
 
+      const critique =
+        cycle < maxCycles ? this.evaluateRefinementNeed(context, minConfidence) : null;
+
+      refinementTrajectory.push({
+        cycle,
+        confidence: Number((context.reasoning?.confidence ?? 0).toFixed(3)),
+        disagreementsCount: cycleDisagreements.length,
+        critiqueTrigger: critique?.trigger,
+        durationMs: Date.now() - cycleStart,
+      });
+
       if (cycle < maxCycles) {
-        const critique = this.evaluateRefinementNeed(context, minConfidence);
         if (!critique) break;
 
         context.critiques.push(critique);
@@ -1389,8 +1441,13 @@ export class BrainController implements BrainRuntime {
     context.verificationReport = verification;
     await this.runStage('verification', context, requestedTargets, trace, markError);
 
-    // Compute Meta-Intelligence Quality & Strategy Report
-    context.metaIntelligence = this.buildMetaIntelligenceReport(context, maxCycles);
+    // Compute Meta-Intelligence Quality, Convergence & Strategy Report
+    context.metaIntelligence = this.buildMetaIntelligenceReport(
+      context,
+      maxCycles,
+      refinementTrajectory,
+      domainReroutedFrom
+    );
 
     // Phase 5: Controlled Evolution + Adaptive Learning + Memory Consolidation
     await Promise.all([
@@ -1488,7 +1545,7 @@ export class BrainController implements BrainRuntime {
       verification,
       routing: {
         selectedModel: model,
-        reason: routeSelection.reason,
+        reason: routeReason,
         fallbacksUsed:
           postTelemetry.fallbacksTriggered > preTelemetry.fallbacksTriggered
             ? [`fallback_triggered(${postTelemetry.fallbacksTriggered - preTelemetry.fallbacksTriggered})`]
@@ -1519,6 +1576,28 @@ export class BrainController implements BrainRuntime {
       thinkingMode,
     };
 
+    const moduleTrace: TelemetryRunSummary['moduleTrace'] = {};
+    for (const item of trace) {
+      const prev = moduleTrace[item.module];
+      if (!prev) {
+        moduleTrace[item.module] = {
+          calls: 1,
+          durationMs: Math.max(0, Math.round(item.durationMs)),
+          errors: item.status === 'error' ? 1 : 0,
+          status: item.status,
+        };
+      } else {
+        prev.calls += 1;
+        prev.durationMs += Math.max(0, Math.round(item.durationMs));
+        if (item.status === 'error') {
+          prev.errors += 1;
+          prev.status = 'error';
+        } else if (item.status === 'completed' && prev.status === 'skipped') {
+          prev.status = 'completed';
+        }
+      }
+    }
+
     this.telemetry.recordRunSummary({
       taskId,
       intentPreview: task.intent.slice(0, 96),
@@ -1530,6 +1609,7 @@ export class BrainController implements BrainRuntime {
       metaQualityScore: context.metaIntelligence?.qualityScore,
       refinementCycles: completedCycles,
       timestamp: new Date().toISOString(),
+      moduleTrace,
     });
 
     this.emit({

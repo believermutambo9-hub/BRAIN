@@ -42,7 +42,7 @@ export class ResearchModule implements BrainSubmodule {
     const unknowns: string[] = [];
     const contradictions: string[] = [];
 
-    // 1. Live Google Search Grounding sources
+    // 1. Live Google Search & Google Maps Grounding sources
     const groundingSources = context.intelligence?.groundingSources ?? [];
     for (let i = 0; i < groundingSources.length; i++) {
       const src = groundingSources[i];
@@ -54,11 +54,11 @@ export class ResearchModule implements BrainSubmodule {
         freshness: computeFreshness(src.retrievedAt),
         uri: src.uri,
         retrievedAt: src.retrievedAt,
-        excerpt: src.reliabilityNote ?? 'Live web search grounding citation.',
+        excerpt: src.reliabilityNote ?? 'Live Google grounding citation.',
       });
     }
     if (context.intelligence?.groundingSummary) {
-      facts.push(`Grounded search retrieved ${groundingSources.length} live web source(s).`);
+      facts.push(`Grounded lookup retrieved ${groundingSources.length} live web/Maps source(s).`);
     }
 
     // 2. Host Payload Primary Telemetry/Config
@@ -125,9 +125,9 @@ export class ResearchModule implements BrainSubmodule {
       }
     }
 
-    if (!context.task.groundWithSearch && groundingSources.length === 0) {
+    if (!context.task.groundWithSearch && !context.task.groundWithMaps && groundingSources.length === 0) {
       assumptions.push(
-        'Live external web lookup was not requested; time-sensitive external facts remain unverified.'
+        'Live external web/Maps lookup was not requested; time-sensitive external facts remain unverified.'
       );
     }
 

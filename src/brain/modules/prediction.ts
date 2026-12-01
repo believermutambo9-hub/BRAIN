@@ -13,6 +13,9 @@ import type {
   ForecastRecord,
   HistoricalAccuracyTrend,
   LogisticClassificationResult,
+  MatchupExamFactor,
+  MatchupMarketOption,
+  MatchupSafetyAnalysis,
   ModelBenchmarkMetrics,
   ModelComparisonReport,
   MonteCarloSummary,
@@ -66,6 +69,56 @@ const PREDICTION_SCHEMA: Record<string, unknown> = {
     },
   },
   required: ['scenarios', 'risks', 'recommendedNextStep', 'overallConfidence'],
+};
+
+const MATCHUP_PREDICTION_SCHEMA: Record<string, unknown> = {
+  type: Type.OBJECT,
+  properties: {
+    ...(PREDICTION_SCHEMA.properties as Record<string, unknown>),
+    matchupAnalysis: {
+      type: Type.OBJECT,
+      properties: {
+        matchupTitle: { type: Type.STRING },
+        sportOrGame: { type: Type.STRING },
+        checklist: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              factor: { type: Type.STRING },
+              status: {
+                type: Type.STRING,
+                description: 'Must be one of: favorable, neutral, caution, missing_live_data.',
+              },
+              finding: { type: Type.STRING },
+            },
+            required: ['factor', 'status', 'finding'],
+          },
+        },
+        marketOptions: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              market: { type: Type.STRING },
+              selection: { type: Type.STRING },
+              decimalOdds: { type: Type.NUMBER },
+              estimatedProbability: { type: Type.NUMBER },
+              downsideRiskNote: { type: Type.STRING },
+              keyRiskFactors: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['market', 'selection', 'estimatedProbability', 'downsideRiskNote'],
+          },
+        },
+        missingLiveDataWarnings: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+      },
+      required: ['matchupTitle', 'sportOrGame', 'checklist', 'marketOptions'],
+    },
+  },
+  required: ['scenarios', 'risks', 'recommendedNextStep', 'overallConfidence', 'matchupAnalysis'],
 };
 
 const IMPACT_WEIGHT: Record<'low' | 'medium' | 'high', number> = {
@@ -1245,6 +1298,270 @@ function extractBayesianSignalsFromPayload(payload?: Record<string, unknown>): {
 }
 
 /**
+ * Parses decimal (e.g. 1.45), American (e.g. -180, +140), or fractional (e.g. 4/5) odds
+ * into decimal odds (>= 1.01). Returns undefined if invalid.
+ */
+export function parseBettingOddsToDecimal(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw <= -100) {
+      return Number((1 + 100 / Math.abs(raw)).toFixed(3));
+    }
+    if (raw >= 100) {
+      return Number((1 + raw / 100).toFixed(3));
+    }
+    if (raw > 1.0 && raw < 100) {
+      return Number(raw.toFixed(3));
+    }
+    return undefined;
+  }
+
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+
+    const fracMatch = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
+    if (fracMatch) {
+      const num = Number(fracMatch[1]);
+      const den = Number(fracMatch[2]);
+      if (den > 0 && num > 0) {
+        return Number((1 + num / den).toFixed(3));
+      }
+      return undefined;
+    }
+
+    if (/^[+-]\d+$/.test(trimmed)) {
+      const val = Number(trimmed);
+      if (val <= -100) return Number((1 + 100 / Math.abs(val)).toFixed(3));
+      if (val >= 100) return Number((1 + val / 100).toFixed(3));
+    }
+
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      return parseBettingOddsToDecimal(numeric);
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Detects whether an intent or payload is examining a game/matchup for safer betting options.
+ */
+export function detectGameOrBettingIntent(
+  intent: string,
+  payload?: Record<string, unknown>
+): boolean {
+  if (payload) {
+    if (
+      payload.matchup !== undefined ||
+      payload.bettingOptions !== undefined ||
+      payload.markets !== undefined ||
+      payload.odds !== undefined ||
+      payload.game !== undefined
+    ) {
+      return true;
+    }
+  }
+
+  const lower = intent.toLowerCase();
+  if (
+    /\b(bet|betting|wager|sportsbook|bookmaker|moneyline|double chance|draw no bet|asian handicap|handicap|point spread|over\/under|btts|both teams to score|parlay|accumulator|safest option|safest bet|safe bet)\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  const hasMatchup = /\b(vs\.?|versus|against|@)\b/i.test(lower);
+  const hasSportOrGame =
+    /\b(game|match|matchup|fixture|nba|nfl|mlb|nhl|epl|premier league|champions league|la liga|serie a|ufc|mma|tennis|atp|wta|soccer|football|basketball|baseball|hockey|cricket|esports)\b/i.test(
+      lower
+    );
+  return hasMatchup && hasSportOrGame;
+}
+
+export interface RawMatchupOptionInput {
+  market: string;
+  selection: string;
+  odds?: unknown;
+  decimalOdds?: number;
+  estimatedProbability: number;
+  downsideRiskNote?: string;
+  keyRiskFactors?: string[];
+}
+
+/**
+ * Evaluates candidate betting markets like a risk-averse human analyst:
+ * calculates implied probability, uncertainty-adjusted conservative probability floor,
+ * structural variance buffer (preferring hedged options over parlays/longshots),
+ * expected value edge, and enforces a "No Bet / Pass" discipline when edge or data is weak.
+ */
+export function evaluateMatchupBettingSafety(input: {
+  matchupTitle: string;
+  sportOrGame?: string;
+  checklist?: MatchupExamFactor[];
+  options: RawMatchupOptionInput[];
+  missingLiveDataWarnings?: string[];
+  groundedSourcesCount?: number;
+  calibration?: OracleCalibrationStats;
+}): MatchupSafetyAnalysis {
+  const missingWarnings = Array.from(
+    new Set((input.missingLiveDataWarnings ?? []).map((w) => w.trim()).filter(Boolean))
+  );
+  const groundedCount = input.groundedSourcesCount ?? 0;
+
+  const missingPenaltyMargin = Math.min(0.1, missingWarnings.length * 0.025);
+  const baseUncertaintyMargin = groundedCount > 0 ? 0.045 : 0.065;
+
+  const evaluatedOptions: MatchupMarketOption[] = input.options
+    .filter((opt) => typeof opt.market === 'string' && typeof opt.selection === 'string')
+    .map((opt) => {
+      const rawProb = Math.min(0.97, Math.max(0.03, opt.estimatedProbability));
+      const estimatedProbability = input.calibration
+        ? calibrateProbability(rawProb, input.calibration)
+        : Number(rawProb.toFixed(4));
+
+      const decimalOdds =
+        typeof opt.decimalOdds === 'number' && opt.decimalOdds > 1
+          ? Number(opt.decimalOdds.toFixed(3))
+          : parseBettingOddsToDecimal(opt.odds);
+
+      const impliedProbability =
+        decimalOdds !== undefined ? Number((1 / decimalOdds).toFixed(4)) : undefined;
+
+      const expectedValuePct =
+        decimalOdds !== undefined
+          ? Number(((estimatedProbability * decimalOdds - 1) * 100).toFixed(2))
+          : undefined;
+
+      const lowerMargin = Math.min(
+        0.2,
+        baseUncertaintyMargin + missingPenaltyMargin + Math.sqrt(estimatedProbability * (1 - estimatedProbability)) * 0.12
+      );
+      const conservativeLowerBound = Number(
+        Math.max(0.02, estimatedProbability - lowerMargin).toFixed(4)
+      );
+
+      const marketAndSelection = `${opt.market} ${opt.selection}`.toLowerCase();
+      const isHedgedOrConservative =
+        /\b(double chance|draw no bet|dnb|1x|x2|pk|alt|alternate|team total|over 0\.5|over 1\.5|under 4\.5|under 5\.5|\+\d+\.5)\b/i.test(
+          marketAndSelection
+        );
+      const isHighVariance =
+        /\b(parlay|accumulator|same game|sgp|correct score|first goal|anytime|exact|ht\/ft|half time\/full time)\b/i.test(
+          marketAndSelection
+        ) || estimatedProbability < 0.5;
+
+      let safetyScore = conservativeLowerBound * 100;
+      if (isHedgedOrConservative) safetyScore += 6;
+      if (isHighVariance) safetyScore -= 16;
+      if (expectedValuePct !== undefined) {
+        if (expectedValuePct >= 1.5) safetyScore += Math.min(8, expectedValuePct * 0.7);
+        else if (expectedValuePct < -4) safetyScore -= Math.min(18, Math.abs(expectedValuePct) * 1.4);
+      }
+      safetyScore -= missingWarnings.length * 2.5;
+      const clampedScore = Number(Math.max(0, Math.min(99, safetyScore)).toFixed(1));
+
+      return {
+        market: opt.market.trim(),
+        selection: opt.selection.trim(),
+        decimalOdds,
+        impliedProbability,
+        estimatedProbability,
+        conservativeLowerBound,
+        safetyScore: clampedScore,
+        expectedValuePct,
+        downsideRiskNote:
+          opt.downsideRiskNote?.trim() ||
+          (isHighVariance
+            ? 'Elevated variance market; vulnerable to single-event swings.'
+            : 'Moderate variance; monitor confirmed starting lineups prior to kickoff/tipoff.'),
+        keyRiskFactors: Array.isArray(opt.keyRiskFactors) ? opt.keyRiskFactors.slice(0, 4) : [],
+      };
+    })
+    .sort((a, b) => b.safetyScore - a.safetyScore);
+
+  const safestOption = evaluatedOptions[0] ?? null;
+
+  let recommendedStance: MatchupSafetyAnalysis['recommendedStance'] = 'small_hedged_position';
+  let noBetReason: string | undefined;
+
+  if (!safestOption) {
+    recommendedStance = 'no_bet_pass';
+    noBetReason = 'No structured market options could be verified with positive safety characteristics.';
+  } else if (safestOption.conservativeLowerBound < 0.58) {
+    recommendedStance = 'no_bet_pass';
+    noBetReason = `Even the safest market (${safestOption.market}: ${safestOption.selection}) carries a conservative lower-bound win probability of ${Math.round(
+      safestOption.conservativeLowerBound * 100
+    )}% (below the 58% conservative safety floor). Passing preserves bankroll.`;
+  } else if (
+    safestOption.expectedValuePct !== undefined &&
+    safestOption.expectedValuePct < -4.5
+  ) {
+    recommendedStance = 'no_bet_pass';
+    noBetReason = `The safest option (${safestOption.market}: ${safestOption.selection}) is overpriced relative to estimated odds (${safestOption.expectedValuePct}% EV); paying excessive juice/vig erodes long-term safety.`;
+  } else if (
+    missingWarnings.length >= 3 &&
+    groundedCount === 0 &&
+    safestOption.conservativeLowerBound < 0.68
+  ) {
+    recommendedStance = 'no_bet_pass';
+    noBetReason = `${missingWarnings.length} critical live matchup factor(s) remain unverified without web grounding; wait for lineup/injury confirmation before risking capital.`;
+  } else if (
+    safestOption.conservativeLowerBound >= 0.68 &&
+    (safestOption.expectedValuePct === undefined || safestOption.expectedValuePct >= -2.5)
+  ) {
+    recommendedStance = 'safest_conservative_option';
+  }
+
+  const checklist: MatchupExamFactor[] =
+    input.checklist && input.checklist.length > 0
+      ? input.checklist
+      : [
+          {
+            factor: 'Recent Form & Tactical Matchup',
+            status: 'neutral',
+            finding: 'Evaluate last 5-10 games, rest days, and home/away splits.',
+          },
+          {
+            factor: 'Injury & Starting Lineup Status',
+            status: missingWarnings.length > 0 ? 'missing_live_data' : 'neutral',
+            finding:
+              missingWarnings.length > 0
+                ? missingWarnings[0]
+                : 'No acute injury/availability contradictions reported in payload.',
+          },
+          {
+            factor: 'Market Pricing & Downside Buffer',
+            status:
+              recommendedStance === 'no_bet_pass'
+                ? 'caution'
+                : safestOption && safestOption.conservativeLowerBound >= 0.68
+                  ? 'favorable'
+                  : 'neutral',
+            finding: safestOption
+              ? `${safestOption.market} (${safestOption.selection}) estimated ${Math.round(
+                  safestOption.estimatedProbability * 100
+                )}% (conservative floor ${Math.round(safestOption.conservativeLowerBound * 100)}%).`
+              : 'Insufficient market lines to verify downside buffer.',
+          },
+        ];
+
+  return {
+    matchupTitle: input.matchupTitle,
+    sportOrGame: input.sportOrGame?.trim() || 'Matchup / Game Analysis',
+    humanExaminationChecklist: checklist.slice(0, 6),
+    evaluatedOptions,
+    safestOption,
+    recommendedStance,
+    noBetReason,
+    missingLiveDataWarnings: missingWarnings,
+    uncertaintyDisclaimer:
+      'Sports and live games carry irreducible variance; no bet is guaranteed. Probabilities are calibrated estimates and passing ("No Bet") is recommended whenever lineups, injuries, or market vig undermine your edge.',
+  };
+}
+
+/**
  * Engine 3 — GENESIS ORACLE SUPREME (Ensemble Prediction, Simulation, Causal & Calibration Engine):
  * Combines LLM scenario synthesis, Beta Monte Carlo VaR/CVaR + stress testing,
  * agent-based modeling, OLS+Holt time-series, ACF seasonality, missing-data imputation,
@@ -1431,6 +1748,8 @@ export class PredictionModule implements BrainSubmodule {
 
     const calibration = this.getCalibrationStats();
     const driftReport = detectForecastDrift(this.forecasts);
+    const isGameOrBettingTask = detectGameOrBettingIntent(task.intent, task.payload);
+    const groundingSourcesCount = context.intelligence?.groundingSources?.length ?? 0;
 
     const prompt = [
       `Original Intent: ${task.intent}`,
@@ -1439,6 +1758,9 @@ export class PredictionModule implements BrainSubmodule {
             context.reasoning.recommendedActions
           )}`
         : 'Reasoning summary unavailable; forecast directly from intent and payload.',
+      context.intelligence?.groundingSummary
+        ? `Grounded Web Context (${groundingSourcesCount} source(s)):\n${context.intelligence.groundingSummary}`
+        : '',
       task.payload && Object.keys(task.payload).length > 0
         ? `Context Payload: ${JSON.stringify(task.payload)}`
         : '',
@@ -1461,12 +1783,17 @@ export class PredictionModule implements BrainSubmodule {
       .filter(Boolean)
       .join('\n\n');
 
-    const raw = await runtime.llm.generateJson<Record<string, unknown>>(prompt, PREDICTION_SCHEMA, {
-      model,
-      thinkingMode: thinkingMode === 'xhigh' || thinkingMode === 'high' ? 'balanced' : thinkingMode,
-      systemInstruction:
-        'You are GENESIS ORACLE v3, the ensemble probabilistic forecasting and decision-theoretic simulation subsystem. Generate 2 to 4 calibrated future scenarios with realistic probabilities, observable leading indicators, execution failure modes, and high-leverage mitigations. Never present uncertain future events as guaranteed certainties.',
-    });
+    const raw = await runtime.llm.generateJson<Record<string, unknown>>(
+      prompt,
+      isGameOrBettingTask ? MATCHUP_PREDICTION_SCHEMA : PREDICTION_SCHEMA,
+      {
+        model,
+        thinkingMode: thinkingMode === 'xhigh' || thinkingMode === 'high' ? 'balanced' : thinkingMode,
+        systemInstruction: isGameOrBettingTask
+          ? 'You are GENESIS ORACLE v3 acting as a disciplined, risk-averse human sports/game analyst. Examine the game in question across 5 human factors: (1) recent form & tactical matchup, (2) injuries/lineups/availability uncertainty, (3) rest/home-away/schedule motivation, (4) weather/venue/pace variance, and (5) market odds & vig across conservative vs risky markets (e.g., Double Chance, Draw No Bet, Alternate Spread/Total vs Moneyline/Parlay). Your goal is to identify the SAFEST conservative option with the lowest downside risk—or honestly advise "No Bet / Pass" if live injuries, ungrounded stats, or thin edges make wagering unsafe. Never claim any bet is guaranteed.'
+          : 'You are GENESIS ORACLE v3, the ensemble probabilistic forecasting and decision-theoretic simulation subsystem. Generate 2 to 4 calibrated future scenarios with realistic probabilities, observable leading indicators, execution failure modes, and high-leverage mitigations. Never present uncertain future events as guaranteed certainties.',
+      }
+    );
 
     const scenarios: PredictionOutput['scenarios'] = Array.isArray(raw.scenarios)
       ? raw.scenarios
@@ -1504,6 +1831,120 @@ export class PredictionModule implements BrainSubmodule {
       typeof raw.overallConfidence === 'number' && Number.isFinite(raw.overallConfidence)
         ? Math.min(1, Math.max(0, raw.overallConfidence))
         : 0.8;
+
+    let matchupSafetyAnalysis: MatchupSafetyAnalysis | undefined;
+    if (isGameOrBettingTask) {
+      const rawMatchup =
+        raw.matchupAnalysis && typeof raw.matchupAnalysis === 'object'
+          ? (raw.matchupAnalysis as Record<string, unknown>)
+          : {};
+
+      const payloadOptionsRaw = Array.isArray(task.payload?.bettingOptions)
+        ? task.payload.bettingOptions
+        : Array.isArray(task.payload?.markets)
+          ? task.payload.markets
+          : [];
+
+      const payloadOptions: RawMatchupOptionInput[] = payloadOptionsRaw
+        .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+        .map((o) => ({
+          market: typeof o.market === 'string' ? o.market : 'Market Option',
+          selection: typeof o.selection === 'string' ? o.selection : 'Selection',
+          odds: o.odds ?? o.decimalOdds ?? o.americanOdds,
+          decimalOdds: typeof o.decimalOdds === 'number' ? o.decimalOdds : undefined,
+          estimatedProbability:
+            typeof o.estimatedProbability === 'number' && Number.isFinite(o.estimatedProbability)
+              ? o.estimatedProbability
+              : typeof o.probability === 'number' && Number.isFinite(o.probability)
+                ? o.probability
+                : 0.55,
+          downsideRiskNote:
+            typeof o.downsideRiskNote === 'string'
+              ? o.downsideRiskNote
+              : typeof o.note === 'string'
+                ? o.note
+                : undefined,
+          keyRiskFactors: Array.isArray(o.keyRiskFactors)
+            ? o.keyRiskFactors.filter((k): k is string => typeof k === 'string')
+            : undefined,
+        }));
+
+      const llmOptions: RawMatchupOptionInput[] = Array.isArray(rawMatchup.marketOptions)
+        ? rawMatchup.marketOptions
+            .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+            .map((o) => ({
+              market: typeof o.market === 'string' ? o.market : 'Market Option',
+              selection: typeof o.selection === 'string' ? o.selection : 'Selection',
+              decimalOdds: typeof o.decimalOdds === 'number' ? o.decimalOdds : undefined,
+              odds: o.odds,
+              estimatedProbability:
+                typeof o.estimatedProbability === 'number' && Number.isFinite(o.estimatedProbability)
+                  ? o.estimatedProbability
+                  : 0.55,
+              downsideRiskNote:
+                typeof o.downsideRiskNote === 'string' ? o.downsideRiskNote : undefined,
+              keyRiskFactors: Array.isArray(o.keyRiskFactors)
+                ? o.keyRiskFactors.filter((k): k is string => typeof k === 'string')
+                : undefined,
+            }))
+        : [];
+
+      const combinedOptions = payloadOptions.length > 0 ? payloadOptions : llmOptions;
+
+      const llmChecklist: MatchupExamFactor[] = Array.isArray(rawMatchup.checklist)
+        ? rawMatchup.checklist
+            .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+            .map((c) => ({
+              factor: typeof c.factor === 'string' ? c.factor : 'Matchup Factor',
+              status: (c.status === 'favorable' ||
+              c.status === 'neutral' ||
+              c.status === 'caution' ||
+              c.status === 'missing_live_data'
+                ? c.status
+                : 'neutral') as MatchupExamFactor['status'],
+              finding: typeof c.finding === 'string' ? c.finding : '',
+            }))
+            .filter((c) => c.finding.length > 0)
+        : [];
+
+      const missingWarnings: string[] = Array.isArray(rawMatchup.missingLiveDataWarnings)
+        ? rawMatchup.missingLiveDataWarnings.filter((w): w is string => typeof w === 'string')
+        : [];
+
+      if (groundingSourcesCount === 0 && !task.payload?.lineupsVerified) {
+        missingWarnings.push(
+          'Live starting lineups, late injury reports, and real-time closing odds were not verified via Search grounding.'
+        );
+      }
+
+      if (typeof task.payload?.injuryUncertainty === 'string' && task.payload.injuryUncertainty.trim()) {
+        missingWarnings.push(task.payload.injuryUncertainty.trim());
+      }
+
+      const matchupTitle =
+        typeof task.payload?.matchup === 'string'
+          ? task.payload.matchup
+          : typeof rawMatchup.matchupTitle === 'string'
+            ? rawMatchup.matchupTitle
+            : task.intent.slice(0, 90);
+
+      const sportOrGame =
+        typeof task.payload?.sport === 'string'
+          ? task.payload.sport
+          : typeof rawMatchup.sportOrGame === 'string'
+            ? rawMatchup.sportOrGame
+            : 'Matchup Examination';
+
+      matchupSafetyAnalysis = evaluateMatchupBettingSafety({
+        matchupTitle,
+        sportOrGame,
+        checklist: llmChecklist,
+        options: combinedOptions,
+        missingLiveDataWarnings: missingWarnings,
+        groundedSourcesCount: groundingSourcesCount,
+        calibration,
+      });
+    }
 
     const monteCarlo = runMonteCarloSimulation(scenarios, 3000, Date.now() & 0xffff);
     const stressTests = runStressTests(scenarios, monteCarlo);
@@ -1549,19 +1990,32 @@ export class PredictionModule implements BrainSubmodule {
     ];
     const uncertainties = [
       ...(context.reasoning?.unknowns ?? []).slice(0, 4),
+      ...(matchupSafetyAnalysis?.missingLiveDataWarnings ?? []).slice(0, 3),
       ...(driftReport.recalibrationRecommended ? [driftReport.note] : []),
       'Model confidence does not guarantee future realization; monitor leading indicators.',
     ];
+
+    const defaultNextStep =
+      typeof raw.recommendedNextStep === 'string'
+        ? raw.recommendedNextStep
+        : 'Validate output against host application constraints.';
+
+    const matchupNextStep = matchupSafetyAnalysis
+      ? matchupSafetyAnalysis.recommendedStance === 'no_bet_pass'
+        ? `No Bet / Pass recommended: ${matchupSafetyAnalysis.noBetReason}`
+        : matchupSafetyAnalysis.safestOption
+          ? `Safest option: ${matchupSafetyAnalysis.safestOption.market} — ${matchupSafetyAnalysis.safestOption.selection} (safety score ${matchupSafetyAnalysis.safestOption.safetyScore}/100, conservative floor ${Math.round(
+              matchupSafetyAnalysis.safestOption.conservativeLowerBound * 100
+            )}%). Verify final lineups before committing.`
+          : defaultNextStep
+      : defaultNextStep;
 
     const prediction: PredictionOutput = {
       scenarios,
       risks: Array.isArray(raw.risks)
         ? raw.risks.filter((r): r is string => typeof r === 'string').slice(0, 6)
         : [],
-      recommendedNextStep:
-        typeof raw.recommendedNextStep === 'string'
-          ? raw.recommendedNextStep
-          : 'Validate output against host application constraints.',
+      recommendedNextStep: matchupNextStep,
       overallConfidence,
       epistemicNote:
         `Probabilistic ensemble forecast across ${monteCarlo.trials.toLocaleString()} Beta-perturbed Monte Carlo trials` +
@@ -1588,6 +2042,7 @@ export class PredictionModule implements BrainSubmodule {
       stressTests,
       agentSimulation,
       driftReport,
+      matchupSafetyAnalysis,
       forecastIds,
     };
 
@@ -1598,9 +2053,17 @@ export class PredictionModule implements BrainSubmodule {
       module: this.kind,
       cycle: context.cycle,
       status: 'completed',
-      summary: `Cycle ${context.cycle}: Oracle ran ${monteCarlo.trials} Beta Monte Carlo trials (P50=${monteCarlo.p50}, VaR95=${monteCarlo.valueAtRisk95}, CVaR95=${monteCarlo.conditionalVaR95}${
-        timeSeriesTrend ? `, R²=${timeSeriesTrend.rSquared}, ${timeSeriesTrend.anomalies.length} anomaly(s)` : ''
-      }${seasonality?.detected ? `, period=${seasonality.dominantPeriod}` : ''}).`,
+      summary: matchupSafetyAnalysis
+        ? `Cycle ${context.cycle}: Human matchup audit (${matchupSafetyAnalysis.evaluatedOptions.length} market(s)) -> ${matchupSafetyAnalysis.recommendedStance}${
+            matchupSafetyAnalysis.safestOption
+              ? ` (${matchupSafetyAnalysis.safestOption.market}: ${matchupSafetyAnalysis.safestOption.selection}, floor ${Math.round(
+                  matchupSafetyAnalysis.safestOption.conservativeLowerBound * 100
+                )}%)`
+              : ''
+          }; ${monteCarlo.trials} Beta MC trials.`
+        : `Cycle ${context.cycle}: Oracle ran ${monteCarlo.trials} Beta Monte Carlo trials (P50=${monteCarlo.p50}, VaR95=${monteCarlo.valueAtRisk95}, CVaR95=${monteCarlo.conditionalVaR95}${
+            timeSeriesTrend ? `, R²=${timeSeriesTrend.rSquared}, ${timeSeriesTrend.anomalies.length} anomaly(s)` : ''
+          }${seasonality?.detected ? `, period=${seasonality.dominantPeriod}` : ''}).`,
       data: { ...prediction },
       durationMs: Date.now() - start,
       confidence: overallConfidence,

@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type RefObject } from 'react';
+import { useEffect, useState, type ChangeEvent, type RefObject } from 'react';
 import {
   Check,
   ChevronDown,
@@ -38,6 +38,7 @@ interface WorkbenchViewProps {
   errorMessage: string | null;
   hasApiKeyConfigured: boolean;
   intentInputRef: RefObject<HTMLTextAreaElement | null>;
+  prefillTask?: { intent: string; key: number } | null;
   onDispatch: (task: BrainTaskInput) => Promise<void>;
   onResolveApproval: (id: string, decision: 'approve' | 'reject') => Promise<void>;
   onClearFilter: () => void;
@@ -191,6 +192,53 @@ const TASK_PRESETS: TaskPreset[] = [
     cycles: 1,
     groundWithSearch: false,
   },
+  {
+    label: 'Game & Safest Bet Analysis',
+    intent:
+      'Examine Arsenal vs Everton like a disciplined human analyst: evaluate recent form, injuries, tactical matchup, and market odds to find the safest betting option (or advise passing if risky).',
+    payload: JSON.stringify(
+      {
+        matchup: 'Arsenal vs Everton',
+        sport: 'Premier League Soccer',
+        lineupsVerified: false,
+        bettingOptions: [
+          {
+            market: 'Double Chance',
+            selection: 'Arsenal or Draw (1X)',
+            decimalOdds: 1.18,
+            estimatedProbability: 0.87,
+            downsideRiskNote: 'Fails only on an away upset.',
+          },
+          {
+            market: 'Draw No Bet',
+            selection: 'Arsenal DNB',
+            decimalOdds: 1.24,
+            estimatedProbability: 0.81,
+            downsideRiskNote: 'Stake refunded on draw; loses on away win.',
+          },
+          {
+            market: 'Moneyline (1X2)',
+            selection: 'Arsenal Win',
+            decimalOdds: 1.52,
+            estimatedProbability: 0.65,
+            downsideRiskNote: 'Loses on both a draw and away upset.',
+          },
+          {
+            market: 'Same-Game Parlay',
+            selection: 'Arsenal Win + Over 2.5 + BTTS',
+            decimalOdds: 3.4,
+            estimatedProbability: 0.28,
+            downsideRiskNote: 'High variance multi-leg parlay.',
+          },
+        ],
+      },
+      null,
+      2
+    ),
+    mode: 'high',
+    cycles: 1,
+    groundWithSearch: true,
+  },
 ];
 
 function isSafeHttpUrl(url: string): boolean {
@@ -250,6 +298,7 @@ export function WorkbenchView({
   errorMessage,
   hasApiKeyConfigured,
   intentInputRef,
+  prefillTask,
   onDispatch,
   onResolveApproval,
   onClearFilter,
@@ -263,6 +312,9 @@ export function WorkbenchView({
   const [model, setModel] = useState<BrainModel>('gemini-4-hydrogen');
   const [maxRefinementCycles, setMaxRefinementCycles] = useState<number>(2);
   const [groundWithSearch, setGroundWithSearch] = useState<boolean>(false);
+  const [groundWithMaps, setGroundWithMaps] = useState<boolean>(false);
+  const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [geoNotice, setGeoNotice] = useState<string | null>(null);
   const [permissionsGranted, setPermissionsGranted] = useState<string[]>(
     defaultPermissions.length > 0 ? defaultPermissions : [...ALL_PERMISSION_SCOPES]
   );
@@ -287,6 +339,33 @@ export function WorkbenchView({
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
   const [showRawJson, setShowRawJson] = useState(false);
   const [copiedDeliverable, setCopiedDeliverable] = useState(false);
+
+  useEffect(() => {
+    if (prefillTask?.intent) {
+      setIntent(prefillTask.intent);
+    }
+  }, [prefillTask]);
+
+  const handleAttachBrowserLocation = () => {
+    setGeoNotice(null);
+    if (!navigator.geolocation) {
+      setGeoNotice('Browser geolocation unavailable.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserLocation({
+          latitude: Number(pos.coords.latitude.toFixed(5)),
+          longitude: Number(pos.coords.longitude.toFixed(5)),
+        });
+        setGroundWithMaps(true);
+      },
+      (err) => {
+        setGeoNotice(err.message || 'Location permission declined.');
+      },
+      { timeout: 8000 }
+    );
+  };
 
   const handlePresetClick = (preset: TaskPreset) => {
     setIntent(preset.intent);
@@ -362,6 +441,8 @@ export function WorkbenchView({
       model,
       maxRefinementCycles,
       groundWithSearch,
+      groundWithMaps,
+      userLocation: userLocation ?? undefined,
       permissionsGranted,
       targetModules: targetMode === 'custom' && customTargets.length > 0 ? customTargets : undefined,
       context: { sessionId: 'console-workbench' },
@@ -514,15 +595,39 @@ export function WorkbenchView({
               )}
             </div>
 
-            <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={groundWithSearch}
-                onChange={(e) => setGroundWithSearch(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-              />
-              <span>Enable live Google Search research grounding</span>
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={groundWithSearch}
+                  onChange={(e) => setGroundWithSearch(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>Enable live Google Search research grounding</span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={groundWithMaps}
+                    onChange={(e) => setGroundWithMaps(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>Enable live Google Maps places grounding</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAttachBrowserLocation}
+                  className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer whitespace-nowrap"
+                >
+                  {userLocation
+                    ? `Coords: ${userLocation.latitude}, ${userLocation.longitude}`
+                    : 'Attach My Location'}
+                </button>
+              </div>
+              {geoNotice && <p className="text-[11px] text-amber-700">{geoNotice}</p>}
+            </div>
           </div>
 
           <div className="space-y-4">
@@ -878,6 +983,15 @@ export function WorkbenchView({
                               Strategy: {finalResult.metaIntelligence.selectedStrategy} · Modes:{' '}
                               {finalResult.metaIntelligence.reasoningMethodsSelected.join(', ')}
                             </div>
+                            <div className="font-mono text-slate-600 tabular-nums">
+                              Model: {finalResult.metaIntelligence.allocatedModel}
+                              {finalResult.metaIntelligence.domainReroutedFrom &&
+                                ` (domain-routed from ${finalResult.metaIntelligence.domainReroutedFrom})`}
+                              {typeof finalResult.metaIntelligence.convergenceDelta === 'number' &&
+                                ` · Convergence Δ ${
+                                  finalResult.metaIntelligence.convergenceDelta >= 0 ? '+' : ''
+                                }${Math.round(finalResult.metaIntelligence.convergenceDelta * 100)}%`}
+                            </div>
                             {finalResult.metaIntelligence.knowledgeGapsIdentified.length > 0 && (
                               <div className="text-slate-600">
                                 <span className="font-medium text-slate-700">Knowledge Gaps: </span>
@@ -965,6 +1079,13 @@ export function WorkbenchView({
                           <span aria-hidden="true"> · </span>
                           Independent Review:{' '}
                           {finalResult.verification.independentReviewUsed ? 'Yes' : 'Deterministic'}
+                          {typeof finalResult.verification.epistemicGroundingRatio === 'number' && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              Grounding Ratio:{' '}
+                              {Math.round(finalResult.verification.epistemicGroundingRatio * 100)}%
+                            </>
+                          )}
                         </div>
                         {finalResult.verification.issues.length > 0 && (
                           <ul className="space-y-1 text-amber-800">
@@ -1088,6 +1209,167 @@ export function WorkbenchView({
                             </div>
                           )}
                           <p className="text-slate-500">{finalResult.oracleDetails.epistemicNote}</p>
+                        </div>
+                      )}
+
+                      {finalResult.oracleDetails?.matchupSafetyAnalysis && (
+                        <div className="border-t border-slate-100 pt-4 space-y-3">
+                          {(() => {
+                            const msa = finalResult.oracleDetails.matchupSafetyAnalysis;
+                            const stanceBadge =
+                              msa.recommendedStance === 'safest_conservative_option'
+                                ? {
+                                    label: 'Safest Conservative Option',
+                                    cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+                                  }
+                                : msa.recommendedStance === 'small_hedged_position'
+                                  ? {
+                                      label: 'Small Hedged Position Only',
+                                      cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                    }
+                                  : {
+                                      label: 'No Bet / Pass Recommended',
+                                      cls: 'bg-red-50 text-red-800 border-red-200',
+                                    };
+                            return (
+                              <>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <h3 className="font-semibold text-slate-800">
+                                      Human Matchup &amp; Betting Safety Audit — {msa.matchupTitle}
+                                    </h3>
+                                    <div className="text-[11px] text-slate-500">{msa.sportOrGame}</div>
+                                  </div>
+                                  <span
+                                    className={`font-mono text-[11px] px-2 py-0.5 rounded border font-medium ${stanceBadge.cls}`}
+                                  >
+                                    {stanceBadge.label}
+                                  </span>
+                                </div>
+
+                                {msa.noBetReason ? (
+                                  <div className="rounded border border-red-200 bg-red-50/70 px-3 py-2 text-xs text-red-900">
+                                    <span className="font-semibold">Pass Discipline: </span>
+                                    {msa.noBetReason}
+                                  </div>
+                                ) : (
+                                  msa.safestOption && (
+                                    <div className="rounded border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="font-semibold text-emerald-950">
+                                          Safest Option: {msa.safestOption.market} — {msa.safestOption.selection}
+                                        </span>
+                                        <span className="font-mono text-[11px] text-emerald-800 tabular-nums">
+                                          Safety {msa.safestOption.safetyScore}/100 · Floor{' '}
+                                          {Math.round(msa.safestOption.conservativeLowerBound * 100)}% (Est{' '}
+                                          {Math.round(msa.safestOption.estimatedProbability * 100)}%)
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-4 font-mono text-[11px] text-emerald-900 tabular-nums">
+                                        {msa.safestOption.decimalOdds !== undefined && (
+                                          <span>Odds: {msa.safestOption.decimalOdds}</span>
+                                        )}
+                                        {msa.safestOption.impliedProbability !== undefined && (
+                                          <span>
+                                            Implied: {Math.round(msa.safestOption.impliedProbability * 100)}%
+                                          </span>
+                                        )}
+                                        {msa.safestOption.expectedValuePct !== undefined && (
+                                          <span>
+                                            EV: {msa.safestOption.expectedValuePct > 0 ? '+' : ''}
+                                            {msa.safestOption.expectedValuePct}%
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[11px] text-emerald-900">
+                                        {msa.safestOption.downsideRiskNote}
+                                      </p>
+                                    </div>
+                                  )
+                                )}
+
+                                {msa.humanExaminationChecklist.length > 0 && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    {msa.humanExaminationChecklist.map((item, idx) => (
+                                      <div
+                                        key={idx}
+                                        className="rounded border border-slate-200 bg-slate-50/70 px-2.5 py-2 space-y-0.5"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-medium text-slate-800 text-[11px]">
+                                            {item.factor}
+                                          </span>
+                                          <span
+                                            className={`font-mono text-[10px] uppercase ${
+                                              item.status === 'favorable'
+                                                ? 'text-emerald-700'
+                                                : item.status === 'caution' ||
+                                                    item.status === 'missing_live_data'
+                                                  ? 'text-amber-700'
+                                                  : 'text-slate-500'
+                                            }`}
+                                          >
+                                            {item.status.replace(/_/g, ' ')}
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] text-slate-600">{item.finding}</p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {msa.evaluatedOptions.length > 0 && (
+                                  <div className="overflow-x-auto border border-slate-200 rounded">
+                                    <table className="w-full text-left text-[11px] tabular-nums">
+                                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                                        <tr>
+                                          <th className="py-1.5 px-2.5 font-semibold">Market / Pick</th>
+                                          <th className="py-1.5 px-2 font-semibold text-right">Odds</th>
+                                          <th className="py-1.5 px-2 font-semibold text-right">Est / Floor</th>
+                                          <th className="py-1.5 px-2 font-semibold text-right">EV</th>
+                                          <th className="py-1.5 px-2.5 font-semibold text-right">Safety</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-slate-100 font-mono text-slate-700">
+                                        {msa.evaluatedOptions.map((opt, idx) => (
+                                          <tr key={idx} className={idx === 0 ? 'bg-emerald-50/40' : ''}>
+                                            <td className="py-1.5 px-2.5 font-sans">
+                                              <span className="font-medium text-slate-900">{opt.market}:</span>{' '}
+                                              <span className="text-slate-700">{opt.selection}</span>
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right">
+                                              {opt.decimalOdds ?? '—'}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right">
+                                              {Math.round(opt.estimatedProbability * 100)}% /{' '}
+                                              {Math.round(opt.conservativeLowerBound * 100)}%
+                                            </td>
+                                            <td className="py-1.5 px-2 text-right">
+                                              {opt.expectedValuePct !== undefined
+                                                ? `${opt.expectedValuePct > 0 ? '+' : ''}${opt.expectedValuePct}%`
+                                                : '—'}
+                                            </td>
+                                            <td className="py-1.5 px-2.5 text-right font-semibold text-slate-900">
+                                              {opt.safetyScore}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+
+                                {msa.missingLiveDataWarnings.length > 0 && (
+                                  <div className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200 rounded px-2.5 py-2">
+                                    <span className="font-semibold">Live Data Check: </span>
+                                    {msa.missingLiveDataWarnings.join(' · ')}
+                                  </div>
+                                )}
+
+                                <p className="text-[11px] text-slate-500">{msa.uncertaintyDisclaimer}</p>
+                              </>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>

@@ -232,6 +232,36 @@ export class VerificationEngine {
       issues.push(msg);
     }
 
+    if (
+      context.prediction?.matchupSafetyAnalysis &&
+      /\b(guaranteed win|100% lock|cannot lose|risk-free bet|sure thing|zero risk of losing)\b/i.test(
+        lowerConclusion
+      )
+    ) {
+      const msg =
+        'Matchup betting honesty check failed: sports/game outcomes carry irreducible variance and cannot be framed as guaranteed or risk-free.';
+      hallucinationRisks.push(msg);
+      issues.push(msg);
+    }
+
+    // Verify live grounding fulfillment when Search or Maps grounding was explicitly requested
+    const groundingRequested =
+      Boolean(context.task.groundWithSearch || context.task.groundWithMaps) &&
+      (context.permissionsGranted.has('*') || context.permissionsGranted.has('network:search'));
+    const retrievedGroundingCount = context.intelligence?.groundingSources?.length ?? 0;
+    if (
+      groundingRequested &&
+      retrievedGroundingCount === 0 &&
+      /\b(currently open|as of today|right now|live price|latest news|verified hours)\b/i.test(
+        lowerConclusion
+      )
+    ) {
+      const msg =
+        'Live grounding was requested but returned 0 external citations; real-time status claims cannot be verified.';
+      hallucinationRisks.push(msg);
+      issues.push(msg);
+    }
+
     // Verify prediction vs reasoning confidence alignment
     const severeProbableRisk = context.prediction?.scenarios.find(
       (s) => s.impact === 'high' && s.probability >= 0.65
@@ -260,7 +290,7 @@ export class VerificationEngine {
           `Executed Direct Tools: ${audit.directExecuted.join(', ') || 'none'}`,
           `Blocked Permissions: ${audit.permissionsRequired.map((p) => p.capability).join(', ') || 'none'}`,
           `Missing External Tools: ${audit.externalToolsRequired.map((e) => e.name).join(', ') || 'none'}`,
-          `Grounding Sources Count: ${context.intelligence?.groundingSources?.length ?? 0}`,
+          `Grounding Sources Count: ${retrievedGroundingCount}`,
         ].join('\n');
 
         const review = await context.runtime.llm.generateJson<{
@@ -296,11 +326,14 @@ export class VerificationEngine {
       }
     }
 
-    // Build epistemic breakdown distinguishing facts from estimates, assumptions, and unknowns
+    // Build epistemic breakdown distinguishing Maps vs Web grounding, facts, estimates, assumptions, and unknowns
     const verifiedFacts: string[] = [
       ...(context.reasoning?.evidence ?? []),
-      ...(context.intelligence?.groundingSources?.map((s) => `Web source: ${s.title} (${s.uri})`) ??
-        []),
+      ...(context.intelligence?.groundingSources?.map((s) =>
+        s.reliabilityNote?.includes('Maps')
+          ? `Maps source: ${s.title} (${s.uri})`
+          : `Web source: ${s.title} (${s.uri})`
+      ) ?? []),
       ...context.actions
         .filter((a) => a.status === 'executed')
         .map((a) => `Executed local tool "${a.toolName}" successfully.`),
@@ -324,6 +357,14 @@ export class VerificationEngine {
       ),
     ];
 
+    const groundingDenominator = Math.max(
+      1,
+      verifiedFacts.length + assumptions.length + unknowns.length
+    );
+    const epistemicGroundingRatio = Number(
+      Math.min(1, verifiedFacts.length / groundingDenominator).toFixed(2)
+    );
+
     const penalty =
       issues.length * 0.08 + hallucinationRisks.length * 0.1 + injectionWarnings.length * 0.12;
     const overallScore = Number(Math.max(0.25, Math.min(1, 0.96 - penalty)).toFixed(2));
@@ -341,6 +382,7 @@ export class VerificationEngine {
       logicalConsistency,
       mathChecksRun: quant.run,
       mathChecksPassed: quant.passed,
+      epistemicGroundingRatio,
       injectionWarnings,
       hallucinationRisks,
       issues,

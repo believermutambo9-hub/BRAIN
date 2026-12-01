@@ -24,16 +24,20 @@ import type {
   ActionToolDefinition,
   AgentSimulationSummary,
   ApprovalRequest,
+  AudioTranscriptionResult,
   AuditLogEntry,
   AuthorizedScope,
   BayesianSignal,
   BenchmarkReport,
+  BrainModel,
   BrainResult,
   BrainTask,
   BulkAccountOperation,
   BulkAccountUpdateResult,
   CapabilityDescriptor,
   ChainOfCustodyRecord,
+  ChatTurnRequest,
+  ChatTurnResponse,
   CyberAssessmentReport,
   CyberGovernanceState,
   CyberSector,
@@ -47,10 +51,15 @@ import type {
   FeedbackRecord,
   ForecastRecord,
   ForensicTimelineEntry,
+  GroundedMapsResponse,
+  GroundedSearchResponse,
   HumanPrivacySettings,
   HumanSocialOutput,
   HumanSocialQualityMetrics,
   HumanUserProfile,
+  ImageAspectRatio,
+  ImageGenerationResult,
+  ImageResolutionSize,
   InteractionStyle,
   IocIndicator,
   IocKind,
@@ -84,6 +93,8 @@ import type {
   StrategicDecisionOutput,
   TelemetrySnapshot,
   UserRole,
+  VideoAspectRatio,
+  VideoGenerationResult,
   YaraRuleSpec,
 } from './types.ts';
 
@@ -131,6 +142,105 @@ export class GenesisHostAdapter {
   bindHostTool(tool: ActionToolDefinition): this {
     this.controller.registerActionTool(tool);
     return this;
+  }
+
+  /** Multimodal & Grounding Studio capabilities directly exposed by GENESIS BRAIN. */
+  async searchGround(query: string, model?: BrainModel): Promise<GroundedSearchResponse> {
+    if (!this.controller.llm.searchGround) {
+      throw new Error('Google Search grounding is not supported by active LLM provider.');
+    }
+    const result = await this.controller.llm.searchGround(query, model);
+    this.controller.logAudit({
+      event: 'studio:search_ground',
+      actor: 'host',
+      role: 'developer',
+      detail: `Executed Google Search grounding (${result.sources.length} source(s)) for "${query.slice(0, 80)}".`,
+      severity: 'info',
+    });
+    return result;
+  }
+
+  async mapsGround(
+    query: string,
+    userLocation?: { latitude: number; longitude: number },
+    model?: BrainModel
+  ): Promise<GroundedMapsResponse> {
+    if (!this.controller.llm.mapsGround) {
+      throw new Error('Google Maps grounding is not supported by active LLM provider.');
+    }
+    const result = await this.controller.llm.mapsGround(query, userLocation, model);
+    this.controller.logAudit({
+      event: 'studio:maps_ground',
+      actor: 'host',
+      role: 'developer',
+      detail: `Executed Google Maps grounding (${result.places.length} place(s)) for "${query.slice(0, 80)}".`,
+      severity: 'info',
+    });
+    return result;
+  }
+
+  async transcribeAudio(input: {
+    dataBase64: string;
+    mimeType: string;
+    prompt?: string;
+  }): Promise<AudioTranscriptionResult> {
+    const result = await this.controller.router.transcribeAudio(input);
+    this.controller.logAudit({
+      event: 'studio:audio_transcribe',
+      actor: 'host',
+      role: 'developer',
+      detail: `Transcribed ${input.mimeType} audio via ${result.model} (${result.transcript.length} chars).`,
+      severity: 'info',
+    });
+    return result;
+  }
+
+  async generateOrEditImage(input: {
+    prompt: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+    aspectRatio?: ImageAspectRatio;
+    imageSize?: ImageResolutionSize;
+    useSearchGrounding?: boolean;
+  }): Promise<ImageGenerationResult> {
+    const result = await this.controller.router.generateOrEditImage(input);
+    this.controller.logAudit({
+      event: 'studio:image_generate',
+      actor: 'host',
+      role: 'developer',
+      detail: `${input.imageBase64 ? 'Edited' : 'Generated'} image (${result.aspectRatio} @ ${result.imageSize}) via ${result.model}.`,
+      severity: 'info',
+    });
+    return result;
+  }
+
+  async generateVideo(input: {
+    prompt: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+    aspectRatio: VideoAspectRatio;
+  }): Promise<VideoGenerationResult> {
+    const result = await this.controller.router.generateVideo(input);
+    this.controller.logAudit({
+      event: 'studio:video_generate',
+      actor: 'host',
+      role: 'developer',
+      detail: `Generated ${result.mode} video (${result.aspectRatio}) via ${result.model}.`,
+      severity: 'info',
+    });
+    return result;
+  }
+
+  async sendChatTurn(request: ChatTurnRequest): Promise<ChatTurnResponse> {
+    const result = await this.controller.router.chatTurn(request);
+    this.controller.logAudit({
+      event: 'studio:chat_turn',
+      actor: 'host',
+      role: 'developer',
+      detail: `Chat turn completed via ${result.model} (${request.history.length} prior msg(s)).`,
+      severity: 'info',
+    });
+    return result;
   }
 
   /** Direct Strategic Decision MCDA, Expected Utility, Constraints & Game Theory analysis helper. */

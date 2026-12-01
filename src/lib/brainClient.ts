@@ -77,6 +77,79 @@ export interface GroundingSource {
   reliabilityNote?: string;
 }
 
+export interface GroundedSearchResponse {
+  summary: string;
+  sources: GroundingSource[];
+}
+
+export interface MapsGroundingPlace {
+  title: string;
+  uri: string;
+  reviewSnippets?: string[];
+  latLng?: { latitude: number; longitude: number };
+}
+
+export interface GroundedMapsResponse {
+  summary: string;
+  sources: GroundingSource[];
+  places: MapsGroundingPlace[];
+}
+
+export interface AudioTranscriptionResult {
+  transcript: string;
+  model: string;
+  mimeType: string;
+  transcribedAt: string;
+}
+
+export type ImageAspectRatio = '1:1' | '3:4' | '4:3' | '9:16' | '16:9' | '1:4' | '1:8' | '4:1' | '8:1';
+export type ImageResolutionSize = '1K' | '2K' | '4K';
+
+export interface ImageGenerationResult {
+  imageBase64: string;
+  mimeType: string;
+  dataUrl: string;
+  text?: string;
+  sources: GroundingSource[];
+  model: string;
+  aspectRatio: ImageAspectRatio;
+  imageSize: ImageResolutionSize;
+  generatedAt: string;
+}
+
+export type VideoAspectRatio = '16:9' | '9:16';
+
+export interface VideoGenerationResult {
+  videoBase64?: string;
+  videoUri?: string;
+  dataUrl?: string;
+  mimeType: string;
+  model: string;
+  aspectRatio: VideoAspectRatio;
+  mode: 'text_to_video' | 'image_to_video';
+  generatedAt: string;
+}
+
+export interface ChatTurnMessage {
+  role: 'user' | 'model';
+  text: string;
+}
+
+export interface ChatTurnRequest {
+  model?: BrainModel;
+  thinkingMode?: ThinkingMode;
+  systemInstruction?: string;
+  history: ChatTurnMessage[];
+  message: string;
+}
+
+export interface ChatTurnResponse {
+  reply: string;
+  model: BrainModel;
+  thinkingMode: ThinkingMode;
+  repliedAt: string;
+}
+
 export interface CritiqueRecord {
   cycle: number;
   trigger:
@@ -570,6 +643,37 @@ export interface ForecastDriftReport {
   note: string;
 }
 
+export interface MatchupExamFactor {
+  factor: string;
+  status: 'favorable' | 'neutral' | 'caution' | 'missing_live_data';
+  finding: string;
+}
+
+export interface MatchupMarketOption {
+  market: string;
+  selection: string;
+  decimalOdds?: number;
+  impliedProbability?: number;
+  estimatedProbability: number;
+  conservativeLowerBound: number;
+  safetyScore: number;
+  expectedValuePct?: number;
+  downsideRiskNote: string;
+  keyRiskFactors: string[];
+}
+
+export interface MatchupSafetyAnalysis {
+  matchupTitle: string;
+  sportOrGame: string;
+  humanExaminationChecklist: MatchupExamFactor[];
+  evaluatedOptions: MatchupMarketOption[];
+  safestOption: MatchupMarketOption | null;
+  recommendedStance: 'safest_conservative_option' | 'small_hedged_position' | 'no_bet_pass';
+  noBetReason?: string;
+  missingLiveDataWarnings: string[];
+  uncertaintyDisclaimer: string;
+}
+
 export interface PredictionOutput {
   scenarios: Array<{
     outcome: string;
@@ -598,6 +702,7 @@ export interface PredictionOutput {
   stressTests?: StressTestScenario[];
   agentSimulation?: AgentSimulationSummary;
   driftReport?: ForecastDriftReport;
+  matchupSafetyAnalysis?: MatchupSafetyAnalysis;
   forecastIds?: string[];
 }
 
@@ -608,6 +713,7 @@ export interface VerificationReport {
   logicalConsistency: 'consistent' | 'warnings' | 'contradiction_detected';
   mathChecksRun: number;
   mathChecksPassed: number;
+  epistemicGroundingRatio?: number;
   injectionWarnings: string[];
   hallucinationRisks: string[];
   issues: string[];
@@ -1196,18 +1302,33 @@ export interface CyberOverviewResponse {
   governance?: CyberGovernanceState;
 }
 
+export interface ModuleExecutionSample {
+  timestamp: string;
+  durationMs: number;
+  hadError: boolean;
+  status: 'completed' | 'error' | 'skipped' | 'circuit_open';
+}
+
 export interface ModuleLatencyMetric {
   calls: number;
   avgMs: number;
   p95Ms?: number;
   errors: number;
   lastStatus?: 'completed' | 'error' | 'skipped' | 'circuit_open';
+  recentSamples?: ModuleExecutionSample[];
 }
 
 export interface CircuitBreakerSnapshot {
   state: 'closed' | 'open' | 'half_open';
   consecutiveFailures: number;
   openedUntil?: string;
+}
+
+export interface ModuleRunTraceSummary {
+  calls: number;
+  durationMs: number;
+  errors: number;
+  status: 'completed' | 'error' | 'skipped';
 }
 
 export interface TelemetryRunSummary {
@@ -1221,6 +1342,7 @@ export interface TelemetryRunSummary {
   metaQualityScore?: number;
   refinementCycles: number;
   timestamp: string;
+  moduleTrace?: Partial<Record<SubmoduleKind, ModuleRunTraceSummary>>;
 }
 
 export interface TelemetrySnapshot {
@@ -1288,9 +1410,18 @@ export interface EngineCollaborationReport {
   synthesisNote: string;
 }
 
+export interface RefinementCycleSnapshot {
+  cycle: number;
+  confidence: number;
+  disagreementsCount: number;
+  critiqueTrigger?: CritiqueRecord['trigger'];
+  durationMs: number;
+}
+
 export interface MetaIntelligenceReport {
   selectedStrategy: IntelligenceStrategy;
   allocatedModel: BrainModel;
+  domainReroutedFrom?: BrainModel;
   allocatedMode: ThinkingMode;
   refinementBudget: number;
   reasoningMethodsSelected: ReasoningMode[];
@@ -1299,6 +1430,8 @@ export interface MetaIntelligenceReport {
   benchmarkScoreUsed: number | null;
   calibrationStatusUsed: OracleCalibrationStats['calibrationStatus'];
   weakConclusionReconsidered: boolean;
+  convergenceDelta?: number;
+  refinementTrajectory?: RefinementCycleSnapshot[];
   qualityScore: number;
 }
 
@@ -1435,6 +1568,8 @@ export interface BrainTaskInput {
   maxRefinementCycles?: number;
   minConfidence?: number;
   groundWithSearch?: boolean;
+  groundWithMaps?: boolean;
+  userLocation?: { latitude: number; longitude: number };
   verifyIndependently?: boolean;
   collaborateModels?: boolean;
   permissionsGranted?: string[];
@@ -2520,3 +2655,110 @@ export async function checkAccountExposureApi(input: {
   if (!res.ok) throw new Error(data.error || 'Failed to run authorized exposure check.');
   return data;
 }
+
+// --- Multimodal, Grounding, Maps & Chat Studio API Helpers ---
+
+function maybeDispatchQuotaExceeded(status: number, message: string): void {
+  if (
+    status === 429 ||
+    /RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT|OverQuotaMapError|QuotaExceededError/i.test(message)
+  ) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
+  }
+}
+
+export async function searchGroundApi(
+  query: string,
+  model?: BrainModel
+): Promise<GroundedSearchResponse> {
+  const res = await fetch('/api/brain/ground/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, model }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Google Search grounding request failed.');
+  return data;
+}
+
+export async function mapsGroundApi(
+  query: string,
+  userLocation?: { latitude: number; longitude: number },
+  model?: BrainModel
+): Promise<GroundedMapsResponse> {
+  const res = await fetch('/api/brain/ground/maps', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, userLocation, model }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errMsg = data.error || `Google Maps grounding failed (${res.status}).`;
+    maybeDispatchQuotaExceeded(res.status, errMsg);
+    throw new Error(errMsg);
+  }
+  return data;
+}
+
+export async function transcribeAudioApi(input: {
+  dataBase64: string;
+  mimeType: string;
+  prompt?: string;
+}): Promise<AudioTranscriptionResult> {
+  const res = await fetch('/api/brain/audio/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Audio transcription failed (${res.status}).`);
+  return data;
+}
+
+export async function generateImageApi(input: {
+  prompt: string;
+  imageBase64?: string;
+  imageMimeType?: string;
+  aspectRatio?: ImageAspectRatio;
+  imageSize?: ImageResolutionSize;
+  useSearchGrounding?: boolean;
+}): Promise<ImageGenerationResult> {
+  const res = await fetch('/api/brain/image/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Image generation failed (${res.status}).`);
+  return data;
+}
+
+export async function generateVideoApi(input: {
+  prompt: string;
+  imageBase64?: string;
+  imageMimeType?: string;
+  aspectRatio: VideoAspectRatio;
+}): Promise<VideoGenerationResult> {
+  const res = await fetch('/api/brain/video/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Video generation failed (${res.status}).`);
+  return data;
+}
+
+export async function sendBrainChatApi(request: ChatTurnRequest): Promise<ChatTurnResponse> {
+  const res = await fetch('/api/brain/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Chat request failed (${res.status}).`);
+  return data;
+}
+

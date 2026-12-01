@@ -1,5 +1,6 @@
 import type {
   CircuitBreakerSnapshot,
+  ModuleExecutionSample,
   ModuleLatencyMetric,
   SubmoduleKind,
   TelemetryRunSummary,
@@ -11,6 +12,7 @@ interface ModuleStatAccumulator {
   totalMs: number;
   errors: number;
   recentMs: number[];
+  samples: ModuleExecutionSample[];
   lastStatus?: ModuleLatencyMetric['lastStatus'];
 }
 
@@ -56,11 +58,14 @@ export class TelemetryMonitor {
     status?: ModuleLatencyMetric['lastStatus']
   ): void {
     const clamped = Math.max(0, durationMs);
+    const resolvedStatus: NonNullable<ModuleLatencyMetric['lastStatus']> =
+      status ?? (hadError ? 'error' : 'completed');
     const curr = this.moduleStats.get(kind) ?? {
       calls: 0,
       totalMs: 0,
       errors: 0,
       recentMs: [],
+      samples: [],
     };
     curr.calls += 1;
     curr.totalMs += clamped;
@@ -68,8 +73,17 @@ export class TelemetryMonitor {
     if (curr.recentMs.length > 50) {
       curr.recentMs.shift();
     }
+    curr.samples.push({
+      timestamp: new Date().toISOString(),
+      durationMs: Math.round(clamped),
+      hadError,
+      status: resolvedStatus,
+    });
+    if (curr.samples.length > 40) {
+      curr.samples.shift();
+    }
     if (hadError) curr.errors += 1;
-    curr.lastStatus = status ?? (hadError ? 'error' : 'completed');
+    curr.lastStatus = resolvedStatus;
     this.moduleStats.set(kind, curr);
   }
 
@@ -105,6 +119,7 @@ export class TelemetryMonitor {
         p95Ms: sorted.length > 0 ? Math.round(sorted[p95Idx]) : 0,
         errors: acc.errors,
         lastStatus: acc.lastStatus,
+        recentSamples: [...acc.samples],
       };
     }
 

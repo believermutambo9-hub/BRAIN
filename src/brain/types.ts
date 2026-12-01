@@ -191,6 +191,10 @@ export interface BrainTask {
   minConfidence?: number;
   /** Enable live Google Search grounding when research/current facts are needed. */
   groundWithSearch?: boolean;
+  /** Enable live Google Maps grounding for geospatial/place intelligence. */
+  groundWithMaps?: boolean;
+  /** Optional geolocation coordinates attached by host for Google Maps grounding. */
+  userLocation?: { latitude: number; longitude: number };
   /** Enable independent quality & consistency verification pass. Defaults to true. */
   verifyIndependently?: boolean;
   /** Host user role for RBAC enforcement. Defaults to 'developer'. */
@@ -728,6 +732,37 @@ export interface ForecastDriftReport {
   note: string;
 }
 
+export interface MatchupExamFactor {
+  factor: string;
+  status: 'favorable' | 'neutral' | 'caution' | 'missing_live_data';
+  finding: string;
+}
+
+export interface MatchupMarketOption {
+  market: string;
+  selection: string;
+  decimalOdds?: number;
+  impliedProbability?: number;
+  estimatedProbability: number;
+  conservativeLowerBound: number;
+  safetyScore: number;
+  expectedValuePct?: number;
+  downsideRiskNote: string;
+  keyRiskFactors: string[];
+}
+
+export interface MatchupSafetyAnalysis {
+  matchupTitle: string;
+  sportOrGame: string;
+  humanExaminationChecklist: MatchupExamFactor[];
+  evaluatedOptions: MatchupMarketOption[];
+  safestOption: MatchupMarketOption | null;
+  recommendedStance: 'safest_conservative_option' | 'small_hedged_position' | 'no_bet_pass';
+  noBetReason?: string;
+  missingLiveDataWarnings: string[];
+  uncertaintyDisclaimer: string;
+}
+
 export interface PredictionOutput {
   scenarios: Array<{
     outcome: string;
@@ -756,6 +791,7 @@ export interface PredictionOutput {
   stressTests?: StressTestScenario[];
   agentSimulation?: AgentSimulationSummary;
   driftReport?: ForecastDriftReport;
+  matchupSafetyAnalysis?: MatchupSafetyAnalysis;
   forecastIds?: string[];
 }
 
@@ -766,6 +802,7 @@ export interface VerificationReport {
   logicalConsistency: 'consistent' | 'warnings' | 'contradiction_detected';
   mathChecksRun: number;
   mathChecksPassed: number;
+  epistemicGroundingRatio?: number;
   injectionWarnings: string[];
   hallucinationRisks: string[];
   issues: string[];
@@ -986,18 +1023,33 @@ export interface AdaptiveLearningOutput {
   recentProposals: LearningProposal[];
 }
 
+export interface ModuleExecutionSample {
+  timestamp: string;
+  durationMs: number;
+  hadError: boolean;
+  status: 'completed' | 'error' | 'skipped' | 'circuit_open';
+}
+
 export interface ModuleLatencyMetric {
   calls: number;
   avgMs: number;
   p95Ms?: number;
   errors: number;
   lastStatus?: 'completed' | 'error' | 'skipped' | 'circuit_open';
+  recentSamples?: ModuleExecutionSample[];
 }
 
 export interface CircuitBreakerSnapshot {
   state: 'closed' | 'open' | 'half_open';
   consecutiveFailures: number;
   openedUntil?: string;
+}
+
+export interface ModuleRunTraceSummary {
+  calls: number;
+  durationMs: number;
+  errors: number;
+  status: 'completed' | 'error' | 'skipped';
 }
 
 export interface TelemetryRunSummary {
@@ -1011,6 +1063,7 @@ export interface TelemetryRunSummary {
   metaQualityScore?: number;
   refinementCycles: number;
   timestamp: string;
+  moduleTrace?: Partial<Record<SubmoduleKind, ModuleRunTraceSummary>>;
 }
 
 export interface TelemetrySnapshot {
@@ -1049,9 +1102,18 @@ export interface EngineCollaborationReport {
   synthesisNote: string;
 }
 
+export interface RefinementCycleSnapshot {
+  cycle: number;
+  confidence: number;
+  disagreementsCount: number;
+  critiqueTrigger?: CritiqueRecord['trigger'];
+  durationMs: number;
+}
+
 export interface MetaIntelligenceReport {
   selectedStrategy: IntelligenceStrategy;
   allocatedModel: BrainModel;
+  domainReroutedFrom?: BrainModel;
   allocatedMode: ThinkingMode;
   refinementBudget: number;
   reasoningMethodsSelected: ReasoningMode[];
@@ -1060,6 +1122,8 @@ export interface MetaIntelligenceReport {
   benchmarkScoreUsed: number | null;
   calibrationStatusUsed: OracleCalibrationStats['calibrationStatus'];
   weakConclusionReconsidered: boolean;
+  convergenceDelta?: number;
+  refinementTrajectory?: RefinementCycleSnapshot[];
   qualityScore: number;
 }
 
@@ -1146,6 +1210,74 @@ export interface GroundedSearchResponse {
   sources: GroundingSource[];
 }
 
+export interface MapsGroundingPlace {
+  title: string;
+  uri: string;
+  reviewSnippets?: string[];
+  latLng?: { latitude: number; longitude: number };
+}
+
+export interface GroundedMapsResponse {
+  summary: string;
+  sources: GroundingSource[];
+  places: MapsGroundingPlace[];
+}
+
+export interface AudioTranscriptionResult {
+  transcript: string;
+  model: string;
+  mimeType: string;
+  transcribedAt: string;
+}
+
+export type ImageAspectRatio = '1:1' | '3:4' | '4:3' | '9:16' | '16:9' | '1:4' | '1:8' | '4:1' | '8:1';
+export type ImageResolutionSize = '1K' | '2K' | '4K';
+
+export interface ImageGenerationResult {
+  imageBase64: string;
+  mimeType: string;
+  dataUrl: string;
+  text?: string;
+  sources: GroundingSource[];
+  model: string;
+  aspectRatio: ImageAspectRatio;
+  imageSize: ImageResolutionSize;
+  generatedAt: string;
+}
+
+export type VideoAspectRatio = '16:9' | '9:16';
+
+export interface VideoGenerationResult {
+  videoBase64?: string;
+  videoUri?: string;
+  dataUrl?: string;
+  mimeType: string;
+  model: string;
+  aspectRatio: VideoAspectRatio;
+  mode: 'text_to_video' | 'image_to_video';
+  generatedAt: string;
+}
+
+export interface ChatTurnMessage {
+  role: 'user' | 'model';
+  text: string;
+}
+
+export interface ChatTurnRequest {
+  model?: BrainModel;
+  thinkingMode?: ThinkingMode;
+  systemInstruction?: string;
+  history: ChatTurnMessage[];
+  message: string;
+}
+
+export interface ChatTurnResponse {
+  reply: string;
+  model: BrainModel;
+  thinkingMode: ThinkingMode;
+  repliedAt: string;
+}
+
 export interface LLMProvider {
   readonly name: string;
   generateText(prompt: string, options?: LLMGenerateOptions): Promise<string>;
@@ -1156,6 +1288,31 @@ export interface LLMProvider {
   ): Promise<T>;
   embed?(text: string): Promise<number[] | undefined>;
   searchGround?(query: string, model?: BrainModel): Promise<GroundedSearchResponse>;
+  mapsGround?(
+    query: string,
+    userLocation?: { latitude: number; longitude: number },
+    model?: BrainModel
+  ): Promise<GroundedMapsResponse>;
+  transcribeAudio?(input: {
+    dataBase64: string;
+    mimeType: string;
+    prompt?: string;
+  }): Promise<AudioTranscriptionResult>;
+  generateOrEditImage?(input: {
+    prompt: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+    aspectRatio?: ImageAspectRatio;
+    imageSize?: ImageResolutionSize;
+    useSearchGrounding?: boolean;
+  }): Promise<ImageGenerationResult>;
+  generateVideo?(input: {
+    prompt: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+    aspectRatio: VideoAspectRatio;
+  }): Promise<VideoGenerationResult>;
+  chatTurn?(request: ChatTurnRequest): Promise<ChatTurnResponse>;
 }
 
 export interface CapabilityAvailability {
@@ -1187,7 +1344,7 @@ export interface BrainRuntime {
 export interface SubmoduleContext {
   readonly task: Required<Pick<BrainTask, 'id' | 'intent'>> & BrainTask;
   readonly runtime: BrainRuntime;
-  readonly model: BrainModel;
+  model: BrainModel;
   readonly thinkingMode: ThinkingMode;
   readonly role: UserRole;
   readonly permissionsGranted: Set<string>;
