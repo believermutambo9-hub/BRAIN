@@ -433,6 +433,18 @@ async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
+  // Zed runs GENESIS as a private sidecar in the same Render service.
+  // Protect every brain API route with a server-only shared secret.
+  const zedInternalToken = process.env.ZED_BRAIN_INTERNAL_TOKEN;
+  app.use('/api/brain', (req: Request, res: Response, next) => {
+    const supplied = req.header('authorization') ?? '';
+    if (!zedInternalToken || supplied !== `Bearer ${zedInternalToken}`) {
+      res.status(401).json({ error: 'Unauthorized brain service request.' });
+      return;
+    }
+    next();
+  });
+
   // --- GENESIS Brain API Routes ---
 
   app.get('/api/brain/status', async (_req: Request, res: Response) => {
@@ -2559,7 +2571,8 @@ async function startServer(): Promise<void> {
   }
 
   const port = Number(process.env.PORT ?? 3000);
-  httpServer.listen(port, '0.0.0.0', () => {
+  const bindHost = process.env.BRAIN_BIND_HOST ?? '0.0.0.0';
+  httpServer.listen(port, bindHost, () => {
     console.log(`Cortexis GENESIS Brain server listening on http://0.0.0.0:${port}`);
   });
 }
