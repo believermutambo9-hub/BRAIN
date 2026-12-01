@@ -134,6 +134,7 @@ function parseUserLocation(
 const DATA_DIR = path.join(__dirname, '.brain-data');
 const hybridProvider = new HybridLLMProvider({
   defaultModel: 'gemini-4-hydrogen',
+  requireLiveModel: process.env.NODE_ENV === 'production',
 });
 const genesis = createGenesisHostIntegration({
   llm: hybridProvider,
