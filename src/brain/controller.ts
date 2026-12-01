@@ -53,7 +53,7 @@ import type { ActionModule } from './modules/action.ts';
 import type { DecisionModule } from './modules/decision.ts';
 import type { EvolutionModule } from './modules/evolution.ts';
 import type { MemoryModule } from './modules/memory.ts';
-import type { PredictionModule } from './modules/prediction.ts';
+import { detectGameOrBettingIntent, type PredictionModule } from './modules/prediction.ts';
 import type { VerificationModule } from './modules/verificationModule.ts';
 
 export const PIPELINE_ORDER: readonly SubmoduleKind[] = [
@@ -1373,7 +1373,45 @@ export class BrainController implements BrainRuntime {
       completedCycles = cycle;
 
       await this.runStage('reasoning', context, requestedTargets, trace, markError);
-      await this.runStage('prediction', context, requestedTargets, trace, markError);
+
+      // Forecasting is a specialist engine, not a mandatory extra LLM call for every chat.
+      // Run it for explicit forecasts, matchups/betting, structured forecast payloads,
+      // or when the host explicitly selects the prediction module.
+      const payload = task.payload ?? {};
+      const hasNumericSeries = Object.values(payload).some(
+        (value) =>
+          Array.isArray(value) &&
+          value.length >= 3 &&
+          value.some((item) => typeof item === 'number' && Number.isFinite(item)) &&
+          value.every((item) =>
+            item === null ||
+            item === undefined ||
+            (typeof item === 'number' && Number.isFinite(item))
+          )
+      );
+      const predictionRequested =
+        requestedTargets?.has('prediction') === true ||
+        context.intelligence?.primaryDomain === 'prediction' ||
+        detectGameOrBettingIntent(task.intent, task.payload) ||
+        hasNumericSeries ||
+        [
+          'priorProbability',
+          'likelihoodGivenTrue',
+          'likelihoodGivenFalse',
+          'evidenceSignals',
+          'scenarios',
+          'sampleA',
+          'sampleB',
+          'nullMean',
+        ].some((key) => payload[key] !== undefined) ||
+        /\\b(predict|prediction|forecast|forecasting|probability|probabilities|monte\\s*carlo|bayesian|time[- ]series|trend forecast|expected value|odds)\\b/i.test(
+          task.intent
+        );
+
+      const predictionTargets = predictionRequested
+        ? requestedTargets
+        : new Set<SubmoduleKind>();
+      await this.runStage('prediction', context, predictionTargets, trace, markError);
       await Promise.all([
         this.runStage('decision', context, requestedTargets, trace, markError),
         this.runStage('action', context, requestedTargets, trace, markError),
