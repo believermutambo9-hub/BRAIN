@@ -3327,3 +3327,34 @@ test('27. GENESIS Oracle human-style matchup examination finds safest betting op
     )
   );
 });
+
+
+test('ordinary assistant requests skip the Oracle LLM stage while forecast requests retain it', async () => {
+  const genesis = createGenesisHostIntegration({ llm: createMockLlm() });
+
+  const ordinary = await genesis.processTask({
+    intent: 'Explain photosynthesis in two concise sentences.',
+    role: 'developer',
+    mode: 'fast',
+    maxRefinementCycles: 1,
+    verifyIndependently: false,
+    payload: { optOutMemory: true },
+  });
+  const ordinaryOracleStage = ordinary.trace.find((stage) => stage.module === 'prediction');
+  assert.ok(ordinaryOracleStage);
+  assert.equal(ordinaryOracleStage.status, 'skipped');
+  assert.equal(ordinary.oracleDetails, undefined);
+
+  const forecast = await genesis.processTask({
+    intent: 'Forecast this numeric trend and estimate the next period.',
+    role: 'developer',
+    mode: 'fast',
+    maxRefinementCycles: 1,
+    verifyIndependently: false,
+    payload: { numericSeries: [10, 12, 14, 16, 18] },
+  });
+  const forecastOracleStage = forecast.trace.find((stage) => stage.module === 'prediction');
+  assert.ok(forecastOracleStage);
+  assert.equal(forecastOracleStage.status, 'completed');
+  assert.ok(forecast.oracleDetails);
+});
