@@ -321,6 +321,23 @@ test('Engine 1 & ModelRouter: dynamic routing, paid-tier guard, fallback recover
   );
 });
 
+test('ModelRouter falls back to flash-lite after a primary model timeout', async () => {
+  const mockLlm = createMockLlm({
+    forceErrorOnModel: {
+      model: 'gemini-4-hydrogen',
+      errorMessage: 'Gemini request timed out after 18000ms.',
+    },
+  });
+  const router = new ModelRouter({ primary: mockLlm });
+  const result = await router.generateText('Respond quickly after a timeout.', {
+    model: 'gemini-4-hydrogen',
+    thinkingMode: 'balanced',
+  });
+  assert.match(result, /Synthesized response/);
+  assert.equal(mockLlm.calls[0]?.model, 'gemini-4-hydrogen');
+  assert.equal(mockLlm.calls[1]?.model, 'gemini-3.1-flash-lite');
+});
+
 test('Engine 2 (Memory): 10 categories, SHA-256 deduplication, contradiction flags, versioning, and TTL eviction', async () => {
   const genesis = createGenesisHostIntegration({ llm: createMockLlm() });
   const memory = genesis.controller.getModule('memory') as NonNullable<

@@ -93,7 +93,11 @@ function isFallbackEligibleError(err: unknown): boolean {
     msg.includes('unavailable') ||
     msg.includes('not_found') ||
     msg.includes('404') ||
-    msg.includes('permission_denied')
+    msg.includes('permission_denied') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('deadline_exceeded') ||
+    msg.includes('econnreset')
   );
 }
 

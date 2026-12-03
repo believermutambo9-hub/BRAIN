@@ -87,7 +87,7 @@ export class GeminiProvider implements LLMProvider {
     this.explicitApiKey = config.apiKey;
     this.defaultModel = config.defaultModel ?? 'gemini-4-hydrogen';
     this.maxRetries = config.maxRetries ?? 0;
-    const configuredTimeout = config.requestTimeoutMs ?? Number(process.env.GENESIS_GEMINI_REQUEST_TIMEOUT_MS || 12_000);
+    const configuredTimeout = config.requestTimeoutMs ?? Number(process.env.GENESIS_GEMINI_REQUEST_TIMEOUT_MS || 18_000);
     this.requestTimeoutMs = Number.isFinite(configuredTimeout)
       ? Math.min(30_000, Math.max(3_000, configuredTimeout))
       : 12_000;
