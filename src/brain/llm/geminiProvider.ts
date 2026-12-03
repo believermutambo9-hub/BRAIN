@@ -27,7 +27,9 @@ export interface GeminiProviderConfig {
 }
 
 const THINKING_MAP: Record<ThinkingMode, ThinkingLevel> = {
-  fast: ThinkingLevel.LOW,
+  // Use Gemini's minimum supported thinking budget for responsive ordinary chat.
+  // Balanced/high modes remain unchanged for deeper reasoning and predictions.
+  fast: ThinkingLevel.MINIMAL,
   balanced: ThinkingLevel.MEDIUM,
   high: ThinkingLevel.HIGH,
   xhigh: ThinkingLevel.XHIGH,
