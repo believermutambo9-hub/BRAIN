@@ -2,8 +2,10 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createZedHostTools } from './src/zedHostTools.ts';
 import {
   ActionModule,
   AuthService,
@@ -156,6 +158,155 @@ const integrationRegistry = new IntegrationRegistry();
 for (const cap of integrationRegistry.toCapabilityDescriptors()) {
   brain.registerCapability(cap);
 }
+
+for (const tool of createZedHostTools()) {
+  genesis.bindHostTool(tool);
+}
+
+// Bind optional external connectors only when their credentials are actually
+// configured. Missing OAuth/API credentials remain visible in status but are
+// never advertised as callable tools.
+const connectorPermissions = (task: BrainTask) =>
+  resolveEffectivePermissions(task.role ?? 'operator', task.permissionsGranted);
+
+if (integrationRegistry.getDescriptor('youtube')?.configured) {
+  genesis.bindHostTool({
+    name: 'genesis_youtube_search',
+    description: 'Search public YouTube videos through the configured YouTube Data API. Returns real video titles, channels, publication dates and links.',
+    domain: 'external',
+    tags: ['youtube', 'video', 'search', 'media'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      query: { type: 'string', description: 'YouTube video search query.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await integrationRegistry.execute({
+        connectorId: 'youtube',
+        action: 'search_videos',
+        params: { query: args.query },
+        permissions: connectorPermissions(task),
+      });
+      if (result.status !== 'executed') throw new Error(result.summary);
+      return result.data ?? {};
+    },
+  });
+}
+
+if (integrationRegistry.getDescriptor('github')?.configured) {
+  genesis.bindHostTool({
+    name: 'genesis_github_repo_summary',
+    description: 'Retrieve an authorized GitHub repository summary through the configured GitHub REST API.',
+    domain: 'programming',
+    tags: ['github', 'repository', 'developer', 'code'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      repo: { type: 'string', description: 'Repository in owner/name format.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await integrationRegistry.execute({
+        connectorId: 'github',
+        action: 'repo_summary',
+        params: { repo: args.repo },
+        permissions: connectorPermissions(task),
+      });
+      if (result.status !== 'executed') throw new Error(result.summary);
+      return result.data ?? {};
+    },
+  });
+  genesis.bindHostTool({
+    name: 'genesis_github_list_issues',
+    description: 'List open issues from an authorized GitHub repository through the configured GitHub REST API.',
+    domain: 'programming',
+    tags: ['github', 'issues', 'developer', 'repository'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      repo: { type: 'string', description: 'Repository in owner/name format.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await integrationRegistry.execute({
+        connectorId: 'github',
+        action: 'list_issues',
+        params: { repo: args.repo },
+        permissions: connectorPermissions(task),
+      });
+      if (result.status !== 'executed') throw new Error(result.summary);
+      return result.data ?? {};
+    },
+  });
+}
+// Native GENESIS studio tools are exposed only when the Gemini credential is
+// present. They use the same provider instance as the brain; no extra keys are
+// introduced and permission checks remain in the Action engine.
+if (process.env.GEMINI_API_KEY?.trim()) {
+  genesis.bindHostTool({
+    name: 'genesis_google_search_grounding',
+    description: 'Ground current factual answers with native Google Search evidence and source metadata.',
+    domain: 'research',
+    tags: ['google-search', 'grounding', 'sources', 'current'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      query: { type: 'string', description: 'Specific factual search query.', required: true },
+    },
+    execute: async (args) => {
+      const result = await genesis.searchGround(String(args.query));
+      return {
+        summary: String(result.summary || '').slice(0, 12000),
+        sources: Array.isArray(result.sources) ? result.sources.slice(0, 10) : [],
+      };
+    },
+  });
+
+  genesis.bindHostTool({
+    name: 'genesis_google_maps_grounding',
+    description: 'Ground place and geographic questions with native Google Maps place results.',
+    domain: 'research',
+    tags: ['google-maps', 'places', 'location', 'geospatial'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      query: { type: 'string', description: 'Place, service, or geographic search query.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await genesis.mapsGround(String(args.query), task.userLocation);
+      return {
+        summary: String(result.summary || '').slice(0, 8000),
+        sources: Array.isArray(result.sources) ? result.sources.slice(0, 10) : [],
+        places: Array.isArray(result.places) ? result.places.slice(0, 10) : [],
+      };
+    },
+  });
+
+  genesis.bindHostTool({
+    name: 'genesis_audio_transcription',
+    description: 'Transcribe an audio attachment supplied in the current Zed request. Never invent words that are not audible.',
+    domain: 'multimodal',
+    tags: ['audio', 'speech', 'transcription', 'voice'],
+    requiredPermissions: ['multimodal:read'],
+    parameters: {
+      prompt: { type: 'string', description: 'Optional transcription guidance.' },
+    },
+    execute: async (args, task) => {
+      const audio = task.attachments?.find((item) =>
+        typeof item.mimeType === 'string' &&
+        item.mimeType.startsWith('audio/') &&
+        typeof item.dataBase64 === 'string' &&
+        item.dataBase64.length > 0
+      );
+      if (!audio || !audio.dataBase64) {
+        throw new Error('No supported audio attachment was supplied with this request.');
+      }
+      const result = await genesis.transcribeAudio({
+        dataBase64: audio.dataBase64,
+        mimeType: audio.mimeType,
+        prompt: typeof args.prompt === 'string' ? args.prompt.slice(0, 500) : undefined,
+      });
+      return {
+        transcript: result.transcript,
+        model: result.model,
+      };
+    },
+  });
+}
+
 const assistantService = new GenesisAssistantService({
   controller: brain,
   hybridProvider,
@@ -433,6 +584,23 @@ async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
+  // GENESIS runs as a private sidecar inside Zed. Never expose its status,
+  // dispatch, streaming, or administration routes without the shared secret.
+  const internalBrainToken = process.env.ZED_BRAIN_INTERNAL_TOKEN?.trim() ?? '';
+  app.use('/api/brain', (req: Request, res: Response, next: () => void) => {
+    const supplied = Buffer.from(
+      typeof req.headers.authorization === 'string'
+        ? req.headers.authorization.replace(/^Bearer\s+/i, '')
+        : '',
+    );
+    const expected = Buffer.from(internalBrainToken);
+    if (!expected.length || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      res.status(401).json({ error: 'Private GENESIS brain authentication required.' });
+      return;
+    }
+    next();
+  });
+
   // --- GENESIS Brain API Routes ---
 
   app.get('/api/brain/status', async (_req: Request, res: Response) => {
@@ -455,6 +623,7 @@ async function startServer(): Promise<void> {
         modules,
         capabilities: brain.listAllCapabilities(),
         tools: actionMod ? actionMod.listTools() : [],
+        integrations: integrationRegistry.listDescriptors(),
         telemetry: brain.getTelemetry(),
         modelPerformance: brain.getModelPerformanceStats(),
         calibration: brain.getOracleCalibration(),
@@ -2559,8 +2728,9 @@ async function startServer(): Promise<void> {
   }
 
   const port = Number(process.env.PORT ?? 3000);
-  httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`Cortexis GENESIS Brain server listening on http://0.0.0.0:${port}`);
+  const bindHost = process.env.BRAIN_BIND_HOST || '127.0.0.1';
+  httpServer.listen(port, bindHost, () => {
+    console.log(`Cortexis GENESIS Brain server listening on http://${bindHost}:${port}`);
   });
 }
 

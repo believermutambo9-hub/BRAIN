@@ -222,30 +222,24 @@ function buildBuiltinConnectors(): ExternalIntegrationPlugin[] {
       },
     },
     {
-      descriptor: () => {
-        const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
-        const hasMaps = Boolean(process.env.VITE_GOOGLE_MAPS_API_KEY?.trim());
-        const configured = hasGemini || hasMaps;
-        return {
-          id: 'google_search_maps',
-          name: 'Google Search & Maps Grounding',
-          category: 'grounding',
-          description:
-            'Live web search and place grounding via Genesis Studio & Maps capabilities when configured.',
-          configured,
-          requiredEnvOrOAuth: ['GEMINI_API_KEY or VITE_GOOGLE_MAPS_API_KEY'],
-          requiredPermissions: ['network:search'],
-          supportedActions: ['web_search', 'maps_places'],
-          missingRequirementNote: configured
-            ? undefined
-            : 'Optional: requires GEMINI_API_KEY for live Google Search/Maps grounding.',
-        };
-      },
+      descriptor: () => ({
+        id: 'google_search_maps',
+        name: 'Google Search & Maps External Connector Adapter',
+        category: 'grounding',
+        description:
+          'Generic external-connector actions are not implemented for this entry. When available, use the separate native GENESIS Google Search and Maps Action tools instead.',
+        configured: false,
+        requiredEnvOrOAuth: ['Native GENESIS grounding tools'],
+        requiredPermissions: ['network:search'],
+        supportedActions: [],
+        missingRequirementNote:
+          'This generic connector adapter is intentionally unavailable; native GENESIS grounding tools are registered separately when GEMINI_API_KEY is configured.',
+      }),
       executeAction: async () => ({
         status: 'missing_integration',
         summary:
-          'Use the Genesis Search & Maps grounding endpoints or Multimodal & Maps studio tab when GEMINI_API_KEY is configured.',
-        missingRequirement: 'GEMINI_API_KEY',
+          'This generic connector adapter is not executable. Use the native GENESIS Google Search or Maps grounding Action tool when registered.',
+        missingRequirement: 'Native GENESIS grounding Action tool',
       }),
     },
   ];
