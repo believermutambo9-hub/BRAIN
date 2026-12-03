@@ -23,6 +23,7 @@ export interface GeminiProviderConfig {
   apiKey?: string;
   defaultModel?: BrainModel;
   maxRetries?: number;
+  requestTimeoutMs?: number;
 }
 
 const THINKING_MAP: Record<ThinkingMode, ThinkingLevel> = {
@@ -80,11 +81,16 @@ export class GeminiProvider implements LLMProvider {
   private readonly explicitApiKey?: string;
   private readonly defaultModel: BrainModel;
   private readonly maxRetries: number;
+  private readonly requestTimeoutMs: number;
 
   constructor(config: GeminiProviderConfig = {}) {
     this.explicitApiKey = config.apiKey;
     this.defaultModel = config.defaultModel ?? 'gemini-4-hydrogen';
-    this.maxRetries = config.maxRetries ?? 2;
+    this.maxRetries = config.maxRetries ?? 0;
+    const configuredTimeout = config.requestTimeoutMs ?? Number(process.env.GENESIS_GEMINI_REQUEST_TIMEOUT_MS || 12_000);
+    this.requestTimeoutMs = Number.isFinite(configuredTimeout)
+      ? Math.min(30_000, Math.max(3_000, configuredTimeout))
+      : 12_000;
   }
 
   private getApiKey(): string {
@@ -103,6 +109,7 @@ export class GeminiProvider implements LLMProvider {
     this.client = new GoogleGenAI({
       apiKey,
       httpOptions: {
+        timeout: this.requestTimeoutMs,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -126,8 +133,15 @@ export class GeminiProvider implements LLMProvider {
   private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       try {
-        return await fn();
+        const timeout = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(
+            () => reject(new Error(`Gemini request timed out after ${this.requestTimeoutMs}ms.`)),
+            this.requestTimeoutMs
+          );
+        });
+        return await Promise.race([fn(), timeout]);
       } catch (err) {
         lastError = err;
         if (attempt < this.maxRetries && isRetryableError(err)) {
@@ -135,6 +149,8 @@ export class GeminiProvider implements LLMProvider {
           continue;
         }
         throw err;
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
       }
     }
     throw lastError;
