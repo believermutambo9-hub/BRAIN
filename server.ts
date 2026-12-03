@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createZedHostTools } from './src/zedHostTools.ts';
@@ -582,6 +583,23 @@ function formatApiError(err: unknown): { status: number; message: string } {
 async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
+
+  // GENESIS runs as a private sidecar inside Zed. Never expose its status,
+  // dispatch, streaming, or administration routes without the shared secret.
+  const internalBrainToken = process.env.ZED_BRAIN_INTERNAL_TOKEN?.trim() ?? '';
+  app.use('/api/brain', (req: Request, res: Response, next: () => void) => {
+    const supplied = Buffer.from(
+      typeof req.headers.authorization === 'string'
+        ? req.headers.authorization.replace(/^Bearer\s+/i, '')
+        : '',
+    );
+    const expected = Buffer.from(internalBrainToken);
+    if (!expected.length || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      res.status(401).json({ error: 'Private GENESIS brain authentication required.' });
+      return;
+    }
+    next();
+  });
 
   // --- GENESIS Brain API Routes ---
 
@@ -2710,8 +2728,9 @@ async function startServer(): Promise<void> {
   }
 
   const port = Number(process.env.PORT ?? 3000);
-  httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`Cortexis GENESIS Brain server listening on http://0.0.0.0:${port}`);
+  const bindHost = process.env.BRAIN_BIND_HOST || '127.0.0.1';
+  httpServer.listen(port, bindHost, () => {
+    console.log(`Cortexis GENESIS Brain server listening on http://${bindHost}:${port}`);
   });
 }
 
