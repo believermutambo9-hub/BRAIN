@@ -249,7 +249,7 @@ if (process.env.GEMINI_API_KEY?.trim()) {
     execute: async (args) => {
       const result = await genesis.searchGround(String(args.query));
       return {
-        text: String(result.text || '').slice(0, 12000),
+        summary: String(result.summary || '').slice(0, 12000),
         sources: Array.isArray(result.sources) ? result.sources.slice(0, 10) : [],
       };
     },
@@ -267,6 +267,8 @@ if (process.env.GEMINI_API_KEY?.trim()) {
     execute: async (args, task) => {
       const result = await genesis.mapsGround(String(args.query), task.userLocation);
       return {
+        summary: String(result.summary || '').slice(0, 8000),
+        sources: Array.isArray(result.sources) ? result.sources.slice(0, 10) : [],
         places: Array.isArray(result.places) ? result.places.slice(0, 10) : [],
       };
     },
