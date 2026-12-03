@@ -3396,3 +3396,91 @@ test('GENESIS football prediction gate requires a verified future fixture and fi
   });
   assert.equal(wrongFixture.allowed, false);
 });
+
+
+test('Zed host tools execute through the authenticated per-user host bridge', async () => {
+  const previousToken = process.env.ZED_BRAIN_INTERNAL_TOKEN;
+  const previousHost = process.env.ZED_HOST_URL;
+  const previousFetch = globalThis.fetch;
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  process.env.ZED_BRAIN_INTERNAL_TOKEN = 'test-only-internal-token';
+  process.env.ZED_HOST_URL = 'http://127.0.0.1:10000';
+
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    requests.push({ url, init });
+    const toolName = new URL(url).pathname.split('/').at(-1);
+    return new Response(JSON.stringify({
+      ok: true,
+      result: { accepted: true, toolName },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const tools = createZedHostTools();
+    for (const tool of tools) {
+      const args = tool.name === 'zed_provider_status' ? {} : { query: 'test lookup' };
+      const result = await tool.execute(args, {
+        intent: 'Test the Zed host bridge',
+        role: 'operator',
+        context: { userId: 'signed-in-firebase-user' },
+      });
+      assert.equal(result.accepted, true);
+      assert.equal(result.toolName, tool.name);
+    }
+
+    assert.equal(requests.length, 6);
+    for (const request of requests) {
+      assert.equal(new URL(request.url).origin, 'http://127.0.0.1:10000');
+      assert.equal(request.init?.method, 'POST');
+      assert.equal(new Headers(request.init?.headers).get('authorization'), 'Bearer test-only-internal-token');
+      const body = JSON.parse(String(request.init?.body));
+      assert.equal(body.userId, 'signed-in-firebase-user');
+      assert.equal(typeof body.args, 'object');
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousToken === undefined) delete process.env.ZED_BRAIN_INTERNAL_TOKEN;
+    else process.env.ZED_BRAIN_INTERNAL_TOKEN = previousToken;
+    if (previousHost === undefined) delete process.env.ZED_HOST_URL;
+    else process.env.ZED_HOST_URL = previousHost;
+  }
+});
+
+test('Zed host tools fail closed without an internal token or signed-in user', async () => {
+  const previousToken = process.env.ZED_BRAIN_INTERNAL_TOKEN;
+  const previousFetch = globalThis.fetch;
+  let fetchCalled = false;
+  globalThis.fetch = (async () => {
+    fetchCalled = true;
+    return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const tool = createZedHostTools().find((item) => item.name === 'zed_memory_search');
+    assert.ok(tool);
+    delete process.env.ZED_BRAIN_INTERNAL_TOKEN;
+    await assert.rejects(
+      () => tool.execute({ query: 'private memory' }, {
+        intent: 'Search user memory',
+        role: 'operator',
+        context: { userId: 'signed-in-firebase-user' },
+      }),
+      /private Zed host-tool credential is not configured/
+    );
+
+    process.env.ZED_BRAIN_INTERNAL_TOKEN = 'test-only-internal-token';
+    await assert.rejects(
+      () => tool.execute({ query: 'private memory' }, {
+        intent: 'Search user memory',
+        role: 'operator',
+      }),
+      /signed-in Zed user is required/
+    );
+    assert.equal(fetchCalled, false);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousToken === undefined) delete process.env.ZED_BRAIN_INTERNAL_TOKEN;
+    else process.env.ZED_BRAIN_INTERNAL_TOKEN = previousToken;
+  }
+});
