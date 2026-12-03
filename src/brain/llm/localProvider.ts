@@ -447,6 +447,104 @@ export class LocalGenesisProvider implements LLMProvider {
 }
 
 /**
+ * OpenAI-compatible provider used only inside GENESIS. API credentials are
+ * inherited from Zed's server environment and are never returned or logged.
+ */
+class OpenAICompatibleProvider {
+  constructor(
+    readonly name: 'groq' | 'openrouter',
+    private readonly endpoint: string,
+    private readonly keyEnv: string,
+    private readonly modelEnv: string,
+    private readonly defaultModel: string,
+    private readonly extraHeaders: Record<string, string> = {}
+  ) {}
+
+  isConfigured(): boolean {
+    return Boolean(process.env[this.keyEnv]?.trim());
+  }
+
+  getModelName(): string {
+    return process.env[this.modelEnv]?.trim() || this.defaultModel;
+  }
+
+  private async complete(
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    json = false
+  ): Promise<string> {
+    const key = process.env[this.keyEnv]?.trim();
+    if (!key) throw new Error(`${this.keyEnv} is not configured.`);
+    const response = await fetch(this.endpoint, {
+      method: 'POST',
+      signal: AbortSignal.timeout(25_000),
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        ...this.extraHeaders,
+      },
+      body: JSON.stringify({
+        model: this.getModelName(),
+        messages,
+        temperature: 0.25,
+        max_tokens: 2048,
+        ...(json ? { response_format: { type: 'json_object' } } : {}),
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`${this.name} request failed with HTTP ${response.status}.`);
+    }
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+    };
+    const content = data.choices?.[0]?.message?.content;
+    const result = Array.isArray(content)
+      ? content.map((part) => part.text ?? '').join('').trim()
+      : typeof content === 'string' ? content.trim() : '';
+    if (!result) throw new Error(`${this.name} returned an empty response.`);
+    return result;
+  }
+
+  async generateText(prompt: string, options: LLMGenerateOptions = {}): Promise<string> {
+    const messages: Array<{ role: 'system' | 'user'; content: string }> = [];
+    if (options.systemInstruction?.trim()) messages.push({ role: 'system', content: options.systemInstruction.trim() });
+    messages.push({ role: 'user', content: prompt });
+    return this.complete(messages);
+  }
+
+  async generateJson<T extends Record<string, unknown>>(
+    prompt: string,
+    schema: Record<string, unknown>,
+    options: LLMGenerateOptions = {}
+  ): Promise<T> {
+    const messages: Array<{ role: 'system' | 'user'; content: string }> = [{
+      role: 'system',
+      content: [options.systemInstruction?.trim() ?? '', 'Return one valid JSON object only. Follow this JSON schema:', JSON.stringify(schema)].filter(Boolean).join('\n\n'),
+    }];
+    messages.push({ role: 'user', content: prompt });
+    const raw = await this.complete(messages, true);
+    const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
+    const first = cleaned.indexOf('{');
+    const last = cleaned.lastIndexOf('}');
+    return JSON.parse(first >= 0 && last > first ? cleaned.slice(first, last + 1) : cleaned) as T;
+  }
+
+  async chatTurn(request: ChatTurnRequest): Promise<ChatTurnResponse> {
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+    if (request.systemInstruction?.trim()) messages.push({ role: 'system', content: request.systemInstruction.trim() });
+    for (const turn of request.history ?? []) {
+      messages.push({ role: turn.role === 'model' ? 'assistant' : 'user', content: turn.text });
+    }
+    messages.push({ role: 'user', content: request.message });
+    return {
+      reply: await this.complete(messages),
+      model: request.model ?? 'gemini-4-hydrogen',
+      thinkingMode: request.thinkingMode ?? 'balanced',
+      repliedAt: new Date().toISOString(),
+    };
+  }
+}
+
+/**
  * Modular Hybrid LLMProvider combining:
  *   1) Optional GeminiProvider (when GEMINI_API_KEY is configured)
  *   2) Optional LocalOpenSourceProvider (when GENESIS_LOCAL_LLM_URL is configured, e.g. Ollama)
@@ -455,6 +553,8 @@ export class LocalGenesisProvider implements LLMProvider {
 export class HybridLLMProvider implements LLMProvider {
   readonly name = 'genesis-hybrid-provider';
   private readonly gemini: GeminiProvider;
+  private readonly groq: OpenAICompatibleProvider;
+  private readonly openRouter: OpenAICompatibleProvider;
   private readonly localOpenSource: LocalOpenSourceProvider;
   private readonly localCore: LocalGenesisProvider;
   private lastBackendUsed: ProviderBackendKind = 'genesis-local-core';
@@ -464,10 +564,18 @@ export class HybridLLMProvider implements LLMProvider {
     defaultModel?: BrainModel;
     localLlmUrl?: string;
     localLlmModel?: string;
+    geminiRequestTimeoutMs?: number;
   }) {
     this.gemini = new GeminiProvider({
       apiKey: options?.geminiApiKey,
       defaultModel: options?.defaultModel,
+      requestTimeoutMs: options?.geminiRequestTimeoutMs,
+      maxRetries: 0,
+    });
+    this.groq = new OpenAICompatibleProvider('groq', 'https://api.groq.com/openai/v1/chat/completions', 'GROQ_API_KEY', 'GROQ_MODEL', 'openai/gpt-oss-120b');
+    this.openRouter = new OpenAICompatibleProvider('openrouter', 'https://openrouter.ai/api/v1/chat/completions', 'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'openrouter/free', {
+      'HTTP-Referer': 'https://zed-ai-h7h4.onrender.com',
+      'X-Title': 'Zed',
     });
     this.localOpenSource = new LocalOpenSourceProvider({
       baseUrl: options?.localLlmUrl,
@@ -495,11 +603,17 @@ export class HybridLLMProvider implements LLMProvider {
       ? await this.localOpenSource.checkReachable()
       : false;
 
+    const groqConfigured = this.groq.isConfigured();
+    const openRouterConfigured = this.openRouter.isConfigured();
     const activeBackend: ProviderBackendKind = geminiConfigured
       ? 'google-genai'
-      : localOssReachable
-        ? 'local-open-source-llm'
-        : 'genesis-local-core';
+      : groqConfigured
+        ? 'groq'
+        : openRouterConfigured
+          ? 'openrouter'
+          : localOssReachable
+            ? 'local-open-source-llm'
+            : 'genesis-local-core';
 
     return {
       activeBackend,
@@ -519,9 +633,10 @@ export class HybridLLMProvider implements LLMProvider {
       geminiCloudOptional: {
         configured: geminiConfigured,
         requirementNote: geminiConfigured
-          ? 'GEMINI_API_KEY configured as optional cloud accelerator.'
-          : 'Not required. Genesis runs natively via Local Core and optional local open-source models.',
+          ? 'GEMINI_API_KEY configured as the primary cloud model.'
+          : 'Not configured; GENESIS will use the next configured provider.',
       },
+      cloudFallbacks: { groqConfigured, openRouterConfigured },
       hardwareAndHostingRequirements: [
         'GENESIS Local Core + Prediction Engine: runs natively in Node.js (>=20) with <256MB RAM and zero external API keys.',
         'Optional Open-Source Neural Chat (Ollama / vLLM / LM Studio): requires self-hosted runtime (CPU 8-16GB RAM for 3B-8B quantized models, or GPU 8GB+ VRAM for faster inference).',
@@ -545,6 +660,20 @@ export class HybridLLMProvider implements LLMProvider {
       }
     }
 
+    if (preferred === 'auto' && this.groq.isConfigured()) {
+      try {
+        const text = await this.groq.generateText(prompt, options);
+        this.lastBackendUsed = 'groq';
+        return { text, backend: 'groq' };
+      } catch { /* continue to OpenRouter */ }
+    }
+    if (preferred === 'auto' && this.openRouter.isConfigured()) {
+      try {
+        const text = await this.openRouter.generateText(prompt, options);
+        this.lastBackendUsed = 'openrouter';
+        return { text, backend: 'openrouter' };
+      } catch { /* continue to local providers */ }
+    }
     if (
       (preferred === 'open_source_llm' || preferred === 'auto') &&
       this.localOpenSource.isConfigured()
@@ -581,6 +710,20 @@ export class HybridLLMProvider implements LLMProvider {
       } catch {
         // Fall through to open-source / local core
       }
+    }
+    if (this.groq.isConfigured()) {
+      try {
+        const res = await this.groq.generateJson<T>(prompt, schema, options);
+        this.lastBackendUsed = 'groq';
+        return res;
+      } catch { /* continue to OpenRouter */ }
+    }
+    if (this.openRouter.isConfigured()) {
+      try {
+        const res = await this.openRouter.generateJson<T>(prompt, schema, options);
+        this.lastBackendUsed = 'openrouter';
+        return res;
+      } catch { /* continue to local providers */ }
     }
     if (this.localOpenSource.isConfigured()) {
       try {
@@ -627,6 +770,20 @@ export class HybridLLMProvider implements LLMProvider {
       } catch {
         // Graceful local fallback
       }
+    }
+    if (this.groq.isConfigured()) {
+      try {
+        const res = await this.groq.chatTurn(request);
+        this.lastBackendUsed = 'groq';
+        return res;
+      } catch { /* continue to OpenRouter */ }
+    }
+    if (this.openRouter.isConfigured()) {
+      try {
+        const res = await this.openRouter.chatTurn(request);
+        this.lastBackendUsed = 'openrouter';
+        return res;
+      } catch { /* continue to local providers */ }
     }
     if (this.localOpenSource.isConfigured()) {
       try {
