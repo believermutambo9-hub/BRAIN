@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createZedHostTools } from './src/zedHostTools.ts';
 import {
   ActionModule,
   AuthService,
@@ -155,6 +156,9 @@ const conversationStore = new UserConversationStore(
 const integrationRegistry = new IntegrationRegistry();
 for (const cap of integrationRegistry.toCapabilityDescriptors()) {
   brain.registerCapability(cap);
+}
+for (const tool of createZedHostTools()) {
+  genesis.bindHostTool(tool);
 }
 const assistantService = new GenesisAssistantService({
   controller: brain,
@@ -455,6 +459,7 @@ async function startServer(): Promise<void> {
         modules,
         capabilities: brain.listAllCapabilities(),
         tools: actionMod ? actionMod.listTools() : [],
+        integrations: integrationRegistry.listDescriptors(),
         telemetry: brain.getTelemetry(),
         modelPerformance: brain.getModelPerformanceStats(),
         calibration: brain.getOracleCalibration(),
