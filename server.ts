@@ -157,8 +157,81 @@ const integrationRegistry = new IntegrationRegistry();
 for (const cap of integrationRegistry.toCapabilityDescriptors()) {
   brain.registerCapability(cap);
 }
+
 for (const tool of createZedHostTools()) {
   genesis.bindHostTool(tool);
+}
+
+// Bind optional external connectors only when their credentials are actually
+// configured. Missing OAuth/API credentials remain visible in status but are
+// never advertised as callable tools.
+const connectorPermissions = (task: BrainTask) =>
+  resolveEffectivePermissions(task.role ?? 'operator', task.permissionsGranted);
+
+if (integrationRegistry.getDescriptor('youtube')?.configured) {
+  genesis.bindHostTool({
+    name: 'genesis_youtube_search',
+    description: 'Search public YouTube videos through the configured YouTube Data API. Returns real video titles, channels, publication dates and links.',
+    domain: 'external',
+    tags: ['youtube', 'video', 'search', 'media'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      query: { type: 'string', description: 'YouTube video search query.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await integrationRegistry.execute({
+        connectorId: 'youtube',
+        action: 'search_videos',
+        params: { query: args.query },
+        permissions: connectorPermissions(task),
+      });
+      if (result.status !== 'executed') throw new Error(result.summary);
+      return result.data ?? {};
+    },
+  });
+}
+
+if (integrationRegistry.getDescriptor('github')?.configured) {
+  genesis.bindHostTool({
+    name: 'genesis_github_repo_summary',
+    description: 'Retrieve an authorized GitHub repository summary through the configured GitHub REST API.',
+    domain: 'programming',
+    tags: ['github', 'repository', 'developer', 'code'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      repo: { type: 'string', description: 'Repository in owner/name format.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await integrationRegistry.execute({
+        connectorId: 'github',
+        action: 'repo_summary',
+        params: { repo: args.repo },
+        permissions: connectorPermissions(task),
+      });
+      if (result.status !== 'executed') throw new Error(result.summary);
+      return result.data ?? {};
+    },
+  });
+  genesis.bindHostTool({
+    name: 'genesis_github_list_issues',
+    description: 'List open issues from an authorized GitHub repository through the configured GitHub REST API.',
+    domain: 'programming',
+    tags: ['github', 'issues', 'developer', 'repository'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      repo: { type: 'string', description: 'Repository in owner/name format.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await integrationRegistry.execute({
+        connectorId: 'github',
+        action: 'list_issues',
+        params: { repo: args.repo },
+        permissions: connectorPermissions(task),
+      });
+      if (result.status !== 'executed') throw new Error(result.summary);
+      return result.data ?? {};
+    },
+  });
 }
 const assistantService = new GenesisAssistantService({
   controller: brain,
