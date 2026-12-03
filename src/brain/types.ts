@@ -2151,7 +2151,9 @@ export type AssistantRouteKind =
 export type ProviderBackendKind =
   | 'genesis-local-core'
   | 'local-open-source-llm'
-  | 'google-genai';
+  | 'google-genai'
+  | 'groq'
+  | 'openrouter';
 
 export interface ProviderInfrastructureStatus {
   activeBackend: ProviderBackendKind;
@@ -2167,6 +2169,10 @@ export interface ProviderInfrastructureStatus {
   geminiCloudOptional: {
     configured: boolean;
     requirementNote: string;
+  };
+  cloudFallbacks?: {
+    groqConfigured: boolean;
+    openRouterConfigured: boolean;
   };
   hardwareAndHostingRequirements: string[];
 }
