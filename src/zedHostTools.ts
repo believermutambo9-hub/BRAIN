@@ -1,4 +1,4 @@
-import type { ActionToolDefinition } from './src/brain/types.ts';
+import type { ActionToolDefinition } from './brain/types.ts';
 
 const DEFAULT_ZED_HOST_URL = 'http://127.0.0.1:10000';
 
