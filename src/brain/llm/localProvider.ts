@@ -486,7 +486,7 @@ class OpenAICompatibleProvider {
         model: this.getModelName(),
         messages,
         temperature: 0.25,
-        max_tokens: 2048,
+        ...(this.name === 'groq' ? { max_completion_tokens: 2048 } : { max_tokens: 2048 }),
         ...(json ? { response_format: { type: 'json_object' } } : {}),
       }),
     });
