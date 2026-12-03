@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createZedHostTools } from '../src/zedHostTools.ts';
 import {
   ActionModule,
   analyzeAmbiguityAndKnowledgeGaps,
@@ -3326,4 +3327,22 @@ test('27. GENESIS Oracle human-style matchup examination finds safest betting op
       r.includes('Matchup betting honesty check failed')
     )
   );
+});
+
+
+test('Zed host tools expose only bounded read-only capabilities to GENESIS', () => {
+  const tools = createZedHostTools();
+  const names = tools.map((tool) => tool.name);
+  assert.deepEqual(names, [
+    'zed_web_search',
+    'zed_news_search',
+    'zed_football_lookup',
+    'zed_live_data_lookup',
+    'zed_memory_search',
+    'zed_provider_status',
+  ]);
+  assert.equal(tools.every((tool) => !tool.requiresApproval), true);
+  assert.equal(tools.find((tool) => tool.name === 'zed_memory_search')?.requiredPermissions?.length, 0);
+  assert.equal(tools.find((tool) => tool.name === 'zed_web_search')?.requiredPermissions?.includes('network:search'), true);
+  assert.equal(tools.find((tool) => tool.name === 'zed_provider_status')?.parameters.query, undefined);
 });
