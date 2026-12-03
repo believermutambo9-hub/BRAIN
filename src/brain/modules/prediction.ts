@@ -128,6 +128,62 @@ const MATCHUP_PREDICTION_SCHEMA: Record<string, unknown> = {
   required: ['scenarios', 'risks', 'recommendedNextStep', 'overallConfidence', 'matchupAnalysis'],
 };
 
+export function evaluateFootballPredictionEvidence(input: unknown): {
+  allowed: boolean;
+  match: Record<string, unknown>;
+  missingInputs: string[];
+  marketOddsAvailable: boolean;
+} {
+  const record = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : {};
+  const evidence = record.evidence && typeof record.evidence === 'object' && !Array.isArray(record.evidence)
+    ? record.evidence as Record<string, unknown>
+    : {};
+  const fixture = evidence.fixture && typeof evidence.fixture === 'object' && !Array.isArray(evidence.fixture)
+    ? evidence.fixture as Record<string, unknown>
+    : {};
+  const match = record.match && typeof record.match === 'object' && !Array.isArray(record.match)
+    ? record.match as Record<string, unknown>
+    : {};
+  const teamSamples = evidence.teamSamples && typeof evidence.teamSamples === 'object' && !Array.isArray(evidence.teamSamples)
+    ? evidence.teamSamples as Record<string, unknown>
+    : {};
+  const homeSamples = Number(teamSamples.home ?? (evidence.home as Record<string, unknown> | undefined)?.matchesPlayed) || 0;
+  const awaySamples = Number(teamSamples.away ?? (evidence.away as Record<string, unknown> | undefined)?.matchesPlayed) || 0;
+  const kickoffMs = Date.parse(String(fixture.kickoffTime || ''));
+  const homeTeam = String(match.homeTeam || fixture.homeTeam || '').trim();
+  const awayTeam = String(match.awayTeam || fixture.awayTeam || '').trim();
+  const fixtureTeamsMatch = Boolean(
+    homeTeam && awayTeam &&
+    String(fixture.homeTeam || '').trim().toLowerCase() === homeTeam.toLowerCase() &&
+    String(fixture.awayTeam || '').trim().toLowerCase() === awayTeam.toLowerCase()
+  );
+  const fixtureVerified = Boolean(
+    record.predictionAvailable === true &&
+    fixture.id &&
+    Number.isFinite(kickoffMs) &&
+    kickoffMs > Date.now() &&
+    fixtureTeamsMatch
+  );
+  const historyVerified = homeSamples >= 5 && awaySamples >= 5;
+  const missingInputs = Array.isArray(record.missingInputs)
+    ? record.missingInputs.filter((value): value is string => typeof value === 'string').slice(0, 12)
+    : [];
+  if (!fixtureVerified && missingInputs.length === 0) {
+    missingInputs.push('No verified future fixture with confirmed teams and kickoff time. No match prediction is issued.');
+  }
+  if (!historyVerified && !missingInputs.some(value => value.includes('five completed matches'))) {
+    missingInputs.push('Insufficient verified recent team history (at least five completed matches per team required). No match prediction is issued.');
+  }
+  return {
+    allowed: fixtureVerified && historyVerified,
+    match,
+    missingInputs,
+    marketOddsAvailable: Boolean(evidence.marketOdds),
+  };
+}
+
 const IMPACT_WEIGHT: Record<'low' | 'medium' | 'high', number> = {
   low: 0.25,
   medium: 0.55,
@@ -1882,8 +1938,40 @@ export class PredictionModule implements BrainSubmodule {
 
     const calibration = this.getCalibrationStats();
     const driftReport = detectForecastDrift(this.forecasts);
-    const isGameOrBettingTask = detectGameOrBettingIntent(task.intent, task.payload);
+    const footballPredictionIntent = task.payload?.predictionIntent === true;
+    const footballGate = footballPredictionIntent
+      ? evaluateFootballPredictionEvidence(task.payload?.footballEvidence)
+      : null;
+    const isGameOrBettingTask = footballPredictionIntent || detectGameOrBettingIntent(task.intent, task.payload);
     const groundingSourcesCount = context.intelligence?.groundingSources?.length ?? 0;
+
+    if (footballPredictionIntent && footballGate && !footballGate.allowed) {
+      const blockedPrediction: PredictionOutput = {
+        scenarios: [],
+        risks: footballGate.missingInputs,
+        recommendedNextStep: 'No football prediction issued. Wait for a verified future fixture and at least five completed matches for each team.',
+        overallConfidence: 0,
+        epistemicNote: 'GENESIS withheld this prediction because its verified-evidence gate was not satisfied.',
+        relevantEvidence: [],
+        uncertainties: footballGate.missingInputs,
+        forecastIds: [],
+      };
+      context.prediction = blockedPrediction;
+      return {
+        module: this.kind,
+        cycle: context.cycle,
+        status: 'completed',
+        summary: 'GENESIS withheld the football prediction because verified fixture or recent team-history evidence is insufficient.',
+        data: {
+          predictionAvailable: false,
+          match: footballGate.match,
+          missingInputs: footballGate.missingInputs,
+          prediction: blockedPrediction,
+        },
+        durationMs: Date.now() - start,
+        confidence: 0,
+      };
+    }
 
     const prompt = [
       `Original Intent: ${task.intent}`,
@@ -1923,9 +2011,11 @@ export class PredictionModule implements BrainSubmodule {
       {
         model,
         thinkingMode: thinkingMode === 'xhigh' || thinkingMode === 'high' ? 'balanced' : thinkingMode,
-        systemInstruction: isGameOrBettingTask
-          ? 'You are GENESIS ORACLE v3 acting as a disciplined, risk-averse human sports/game analyst. Examine the game in question across 5 human factors: (1) recent form & tactical matchup, (2) injuries/lineups/availability uncertainty, (3) rest/home-away/schedule motivation, (4) weather/venue/pace variance, and (5) market odds & vig across conservative vs risky markets (e.g., Double Chance, Draw No Bet, Alternate Spread/Total vs Moneyline/Parlay). Your goal is to identify the SAFEST conservative option with the lowest downside risk—or honestly advise "No Bet / Pass" if live injuries, ungrounded stats, or thin edges make wagering unsafe. Never claim any bet is guaranteed.'
-          : 'You are GENESIS ORACLE v3, the ensemble probabilistic forecasting and decision-theoretic simulation subsystem. Generate 2 to 4 calibrated future scenarios with realistic probabilities, observable leading indicators, execution failure modes, and high-leverage mitigations. Never present uncertain future events as guaranteed certainties.',
+        systemInstruction: footballPredictionIntent
+          ? 'You are GENESIS ORACLE v3, the sole football prediction engine for Zed. Use only the structured footballEvidence supplied in the task payload and the grounded sources supplied by the Research module. The evidence gate has already confirmed a future fixture and at least five completed matches for each team. Generate calibrated match scenarios from those facts; clearly separate verified facts from estimates. Never invent injuries, lineups, bookmaker odds, team statistics, kickoff times, or market prices. If bookmaker odds are not present in the evidence, leave marketOptions empty and recommend No Bet / Pass for wagering. Never claim a bet or outcome is guaranteed.'
+          : isGameOrBettingTask
+            ? 'You are GENESIS ORACLE v3 acting as a disciplined, risk-averse human sports/game analyst. Examine the game in question across 5 human factors: (1) recent form & tactical matchup, (2) injuries/lineups/availability uncertainty, (3) rest/home-away/schedule motivation, (4) weather/venue/pace variance, and (5) market odds & vig across conservative vs risky markets (e.g., Double Chance, Draw No Bet, Alternate Spread/Total vs Moneyline/Parlay). Your goal is to identify the SAFEST conservative option with the lowest downside risk—or honestly advise "No Bet / Pass" if live injuries, ungrounded stats, or thin edges make wagering unsafe. Never claim any bet is guaranteed.'
+            : 'You are GENESIS ORACLE v3, the ensemble probabilistic forecasting and decision-theoretic simulation subsystem. Generate 2 to 4 calibrated future scenarios with realistic probabilities, observable leading indicators, execution failure modes, and high-leverage mitigations. Never present uncertain future events as guaranteed certainties.',
       }
     );
 
@@ -2015,37 +2105,41 @@ export class PredictionModule implements BrainSubmodule {
             : undefined,
         }));
 
-      const llmOptions: RawMatchupOptionInput[] = Array.isArray(rawMatchup.marketOptions)
-        ? rawMatchup.marketOptions
-            .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
-            .map((o) => ({
-              market: typeof o.market === 'string' ? o.market : 'Market Option',
-              selection: typeof o.selection === 'string' ? o.selection : 'Selection',
-              decimalOdds: typeof o.decimalOdds === 'number' ? o.decimalOdds : undefined,
-              openingDecimalOdds:
-                typeof o.openingDecimalOdds === 'number' ? o.openingDecimalOdds : undefined,
-              oddsMovement:
-                o.oddsMovement === 'shortening' ||
-                o.oddsMovement === 'drifting' ||
-                o.oddsMovement === 'stable'
-                  ? o.oddsMovement
+      const llmOptions: RawMatchupOptionInput[] = footballPredictionIntent
+        ? []
+        : Array.isArray(rawMatchup.marketOptions)
+          ? rawMatchup.marketOptions
+              .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+              .map((o) => ({
+                market: typeof o.market === 'string' ? o.market : 'Market Option',
+                selection: typeof o.selection === 'string' ? o.selection : 'Selection',
+                decimalOdds: typeof o.decimalOdds === 'number' ? o.decimalOdds : undefined,
+                openingDecimalOdds:
+                  typeof o.openingDecimalOdds === 'number' ? o.openingDecimalOdds : undefined,
+                oddsMovement:
+                  o.oddsMovement === 'shortening' ||
+                  o.oddsMovement === 'drifting' ||
+                  o.oddsMovement === 'stable'
+                    ? o.oddsMovement
+                    : undefined,
+                historicalWinRate:
+                  typeof o.historicalWinRate === 'number' ? o.historicalWinRate : undefined,
+                odds: o.odds,
+                estimatedProbability:
+                  typeof o.estimatedProbability === 'number' && Number.isFinite(o.estimatedProbability)
+                    ? o.estimatedProbability
+                    : 0.55,
+                downsideRiskNote:
+                  typeof o.downsideRiskNote === 'string' ? o.downsideRiskNote : undefined,
+                keyRiskFactors: Array.isArray(o.keyRiskFactors)
+                  ? o.keyRiskFactors.filter((k): k is string => typeof k === 'string')
                   : undefined,
-              historicalWinRate:
-                typeof o.historicalWinRate === 'number' ? o.historicalWinRate : undefined,
-              odds: o.odds,
-              estimatedProbability:
-                typeof o.estimatedProbability === 'number' && Number.isFinite(o.estimatedProbability)
-                  ? o.estimatedProbability
-                  : 0.55,
-              downsideRiskNote:
-                typeof o.downsideRiskNote === 'string' ? o.downsideRiskNote : undefined,
-              keyRiskFactors: Array.isArray(o.keyRiskFactors)
-                ? o.keyRiskFactors.filter((k): k is string => typeof k === 'string')
-                : undefined,
-            }))
-        : [];
+              }))
+          : [];
 
-      const combinedOptions = payloadOptions.length > 0 ? payloadOptions : llmOptions;
+      const combinedOptions = footballPredictionIntent
+        ? []
+        : payloadOptions.length > 0 ? payloadOptions : llmOptions;
 
       const llmChecklist: MatchupExamFactor[] = Array.isArray(rawMatchup.checklist)
         ? rawMatchup.checklist
