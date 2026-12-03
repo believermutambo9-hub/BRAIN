@@ -140,7 +140,7 @@ const hybridProvider = new HybridLLMProvider({
 const genesis = createGenesisHostIntegration({
   llm: hybridProvider,
   defaultModel: 'gemini-4-hydrogen',
-  defaultThinkingMode: 'xhigh',
+  defaultThinkingMode: 'balanced',
   dataDir: DATA_DIR,
 });
 const brain = genesis.controller;
