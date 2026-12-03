@@ -233,6 +233,77 @@ if (integrationRegistry.getDescriptor('github')?.configured) {
     },
   });
 }
+// Native GENESIS studio tools are exposed only when the Gemini credential is
+// present. They use the same provider instance as the brain; no extra keys are
+// introduced and permission checks remain in the Action engine.
+if (process.env.GEMINI_API_KEY?.trim()) {
+  genesis.bindHostTool({
+    name: 'genesis_google_search_grounding',
+    description: 'Ground current factual answers with native Google Search evidence and source metadata.',
+    domain: 'research',
+    tags: ['google-search', 'grounding', 'sources', 'current'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      query: { type: 'string', description: 'Specific factual search query.', required: true },
+    },
+    execute: async (args) => {
+      const result = await genesis.searchGround(String(args.query));
+      return {
+        text: String(result.text || '').slice(0, 12000),
+        sources: Array.isArray(result.sources) ? result.sources.slice(0, 10) : [],
+      };
+    },
+  });
+
+  genesis.bindHostTool({
+    name: 'genesis_google_maps_grounding',
+    description: 'Ground place and geographic questions with native Google Maps place results.',
+    domain: 'research',
+    tags: ['google-maps', 'places', 'location', 'geospatial'],
+    requiredPermissions: ['network:search'],
+    parameters: {
+      query: { type: 'string', description: 'Place, service, or geographic search query.', required: true },
+    },
+    execute: async (args, task) => {
+      const result = await genesis.mapsGround(String(args.query), task.userLocation);
+      return {
+        places: Array.isArray(result.places) ? result.places.slice(0, 10) : [],
+      };
+    },
+  });
+
+  genesis.bindHostTool({
+    name: 'genesis_audio_transcription',
+    description: 'Transcribe an audio attachment supplied in the current Zed request. Never invent words that are not audible.',
+    domain: 'multimodal',
+    tags: ['audio', 'speech', 'transcription', 'voice'],
+    requiredPermissions: ['multimodal:read'],
+    parameters: {
+      prompt: { type: 'string', description: 'Optional transcription guidance.' },
+    },
+    execute: async (args, task) => {
+      const audio = task.attachments?.find((item) =>
+        typeof item.mimeType === 'string' &&
+        item.mimeType.startsWith('audio/') &&
+        typeof item.dataBase64 === 'string' &&
+        item.dataBase64.length > 0
+      );
+      if (!audio || !audio.dataBase64) {
+        throw new Error('No supported audio attachment was supplied with this request.');
+      }
+      const result = await genesis.transcribeAudio({
+        dataBase64: audio.dataBase64,
+        mimeType: audio.mimeType,
+        prompt: typeof args.prompt === 'string' ? args.prompt.slice(0, 500) : undefined,
+      });
+      return {
+        transcript: result.transcript,
+        model: result.model,
+      };
+    },
+  });
+}
+
 const assistantService = new GenesisAssistantService({
   controller: brain,
   hybridProvider,
