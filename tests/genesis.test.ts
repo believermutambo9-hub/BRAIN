@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createZedHostTools } from '../src/zedHostTools.ts';
+import { evaluateFootballPredictionEvidence } from '../src/brain/modules/prediction.ts';
 import {
   ActionModule,
   analyzeAmbiguityAndKnowledgeGaps,
@@ -3345,4 +3346,53 @@ test('Zed host tools expose only bounded read-only capabilities to GENESIS', () 
   assert.equal(tools.find((tool) => tool.name === 'zed_memory_search')?.requiredPermissions?.length, 0);
   assert.equal(tools.find((tool) => tool.name === 'zed_web_search')?.requiredPermissions?.includes('network:search'), true);
   assert.equal(tools.find((tool) => tool.name === 'zed_provider_status')?.parameters.query, undefined);
+});
+
+
+test('GENESIS football prediction gate requires a verified future fixture and five matches per team', () => {
+  const valid = evaluateFootballPredictionEvidence({
+    predictionAvailable: true,
+    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
+    evidence: {
+      fixture: {
+        id: 123,
+        homeTeam: 'Arsenal',
+        awayTeam: 'Chelsea',
+        kickoffTime: new Date(Date.now() + 60_000).toISOString(),
+      },
+      teamSamples: { home: 5, away: 7 },
+      marketOdds: null,
+    },
+    missingInputs: [],
+  });
+  assert.equal(valid.allowed, true);
+  assert.equal(valid.marketOddsAvailable, false);
+
+  const insufficient = evaluateFootballPredictionEvidence({
+    predictionAvailable: false,
+    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
+    evidence: {
+      fixture: null,
+      teamSamples: { home: 4, away: 7 },
+    },
+    missingInputs: ['No verified future fixture.'],
+  });
+  assert.equal(insufficient.allowed, false);
+  assert.ok(insufficient.missingInputs.length > 0);
+
+  const wrongFixture = evaluateFootballPredictionEvidence({
+    predictionAvailable: true,
+    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
+    evidence: {
+      fixture: {
+        id: 456,
+        homeTeam: 'Liverpool',
+        awayTeam: 'Manchester City',
+        kickoffTime: new Date(Date.now() + 60_000).toISOString(),
+      },
+      teamSamples: { home: 8, away: 8 },
+    },
+    missingInputs: [],
+  });
+  assert.equal(wrongFixture.allowed, false);
 });
