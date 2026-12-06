@@ -244,20 +244,20 @@ export class VerificationEngine {
       issues.push(msg);
     }
 
-    // Verify live grounding fulfillment when Search or Maps grounding was explicitly requested
+    // Verify live grounding fulfillment when Google Maps place grounding was explicitly requested
     const groundingRequested =
-      Boolean(context.task.groundWithSearch || context.task.groundWithMaps) &&
+      Boolean(context.task.groundWithMaps) &&
       (context.permissionsGranted.has('*') || context.permissionsGranted.has('network:search'));
     const retrievedGroundingCount = context.intelligence?.groundingSources?.length ?? 0;
     if (
       groundingRequested &&
       retrievedGroundingCount === 0 &&
-      /\b(currently open|as of today|right now|live price|latest news|verified hours)\b/i.test(
+      /\b(currently open|right now|nearby|near me|verified hours|location-specific)\b/i.test(
         lowerConclusion
       )
     ) {
       const msg =
-        'Live grounding was requested but returned 0 external citations; real-time status claims cannot be verified.';
+        'Google Maps grounding was requested but returned 0 place citations; location-specific status claims cannot be verified.';
       hallucinationRisks.push(msg);
       issues.push(msg);
     }
