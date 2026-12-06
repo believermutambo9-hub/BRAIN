@@ -847,6 +847,7 @@ export type SourceCredibilityTier =
   | 'primary_data'
   | 'host_payload'
   | 'memory_verified'
+  | 'maps_grounded'
   | 'unverified_claim';
 
 export type EpistemicStatus = 'fact' | 'estimate' | 'assumption' | 'unknown';
