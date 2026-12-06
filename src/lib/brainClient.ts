@@ -77,11 +77,6 @@ export interface GroundingSource {
   reliabilityNote?: string;
 }
 
-export interface GroundedSearchResponse {
-  summary: string;
-  sources: GroundingSource[];
-}
-
 export interface MapsGroundingPlace {
   title: string;
   uri: string;
@@ -745,7 +740,7 @@ export interface VerificationReport {
 export interface ResearchCitation {
   id: string;
   title: string;
-  sourceType: 'primary_data' | 'host_payload' | 'memory_verified' | 'web_grounded' | 'unverified_claim';
+  sourceType: 'primary_data' | 'host_payload' | 'memory_verified' | 'maps_grounded' | 'unverified_claim';
   credibilityScore: number;
   freshness: 'fresh' | 'aging' | 'stale' | 'timeless';
   uri?: string;
@@ -2684,20 +2679,6 @@ function maybeDispatchQuotaExceeded(status: number, message: string): void {
       window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
     }
   }
-}
-
-export async function searchGroundApi(
-  query: string,
-  model?: BrainModel
-): Promise<GroundedSearchResponse> {
-  const res = await fetch('/api/brain/ground/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, model }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Google Search grounding request failed.');
-  return data;
 }
 
 export async function mapsGroundApi(
