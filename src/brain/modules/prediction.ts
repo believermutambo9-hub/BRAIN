@@ -2297,9 +2297,9 @@ export class PredictionModule implements BrainSubmodule {
         ? rawMatchup.missingLiveDataWarnings.filter((w): w is string => typeof w === 'string')
         : [];
 
-      if (groundingSourcesCount === 0 && !task.payload?.lineupsVerified) {
+      if (!task.payload?.lineupsVerified) {
         missingWarnings.push(
-          'Live starting lineups, late injury reports, and real-time closing odds were not verified via Search grounding.'
+          'Live starting lineups, late injury reports, and real-time closing odds were not verified because external search is disconnected.'
         );
       }
 
@@ -2333,7 +2333,7 @@ export class PredictionModule implements BrainSubmodule {
         options: combinedOptions,
         missingLiveDataWarnings: missingWarnings,
         injuryUpdatesSummary,
-        groundedSourcesCount: groundingSourcesCount,
+        groundedSourcesCount: 0,
         calibration,
       });
     }
