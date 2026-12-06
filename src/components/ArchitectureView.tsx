@@ -433,7 +433,7 @@ export function ArchitectureView({
               Specialized Models + Host Tools
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              Routes between direct Gemini models, Search grounding, embeddings, and external tools.
+              Routes between direct Gemini models, Google Maps grounding, embeddings, and external tools.
             </p>
           </div>
         </div>
