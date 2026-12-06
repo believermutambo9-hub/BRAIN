@@ -244,20 +244,16 @@ export class VerificationEngine {
       issues.push(msg);
     }
 
-    // Verify live grounding fulfillment when Google Maps place grounding was explicitly requested
-    const groundingRequested =
-      Boolean(context.task.groundWithMaps) &&
-      (context.permissionsGranted.has('*') || context.permissionsGranted.has('network:search'));
+    // Live location-specific claims need actual Google Maps place citations.
     const retrievedGroundingCount = context.intelligence?.groundingSources?.length ?? 0;
     if (
-      groundingRequested &&
       retrievedGroundingCount === 0 &&
       /\b(currently open|right now|nearby|near me|verified hours|location-specific)\b/i.test(
         lowerConclusion
       )
     ) {
       const msg =
-        'Google Maps grounding was requested but returned 0 place citations; location-specific status claims cannot be verified.';
+        'No Google Maps place citations were supplied; location-specific status claims cannot be verified.';
       hallucinationRisks.push(msg);
       issues.push(msg);
     }
