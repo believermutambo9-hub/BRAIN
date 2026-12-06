@@ -128,11 +128,16 @@ const MATCHUP_PREDICTION_SCHEMA: Record<string, unknown> = {
   required: ['scenarios', 'risks', 'recommendedNextStep', 'overallConfidence', 'matchupAnalysis'],
 };
 
-export function evaluateFootballPredictionEvidence(input: unknown): {
+export function evaluateFootballPredictionEvidence(
+  input: unknown,
+  actions: Array<Record<string, unknown>> = [],
+): {
   allowed: boolean;
   match: Record<string, unknown>;
   missingInputs: string[];
   marketOddsAvailable: boolean;
+  evidence?: Record<string, unknown>;
+  researchAssisted: boolean;
 } {
   const record = input && typeof input === 'object' && !Array.isArray(input)
     ? input as Record<string, unknown>
@@ -167,20 +172,119 @@ export function evaluateFootballPredictionEvidence(input: unknown): {
     fixtureTeamsMatch
   );
   const historyVerified = homeSamples >= 5 && awaySamples >= 5;
+  if (fixtureVerified && historyVerified) {
+    return {
+      allowed: true,
+      match,
+      missingInputs: Array.isArray(record.missingInputs)
+        ? record.missingInputs.filter((value): value is string => typeof value === 'string').slice(0, 12)
+        : [],
+      marketOddsAvailable: Boolean(evidence.marketOdds),
+      evidence,
+      researchAssisted: false,
+    };
+  }
+
+  // The host Action stage is deliberately run before this module for football tasks.
+  // Only successful, authenticated Zed football lookups can supply this fallback;
+  // raw search snippets and model-written claims never satisfy the gate.
+  const lookupRecords = actions
+    .filter(action => action.toolName === 'zed_football_lookup' && action.status === 'executed')
+    .map(action => {
+      const output = action.output && typeof action.output === 'object' && !Array.isArray(action.output)
+        ? action.output as Record<string, unknown>
+        : {};
+      const raw = output.evidence;
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+      if (typeof raw === 'string') {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+        } catch { /* malformed host evidence is ignored */ }
+      }
+      return {};
+    });
+
+  const sameTeam = (value: unknown, expected: string) =>
+    typeof value === 'string' && value.trim().toLowerCase() === expected.trim().toLowerCase();
+  const homeLookup = lookupRecords.find(item =>
+    sameTeam(item.team, homeTeam) &&
+    item.form && typeof item.form === 'object' &&
+    Number((item.form as Record<string, unknown>).played) >= 5 &&
+    Array.isArray((item.form as Record<string, unknown>).form) &&
+    ((item.form as Record<string, unknown>).form as unknown[]).length >= 5
+  );
+  const awayLookup = lookupRecords.find(item =>
+    sameTeam(item.team, awayTeam) &&
+    item.form && typeof item.form === 'object' &&
+    Number((item.form as Record<string, unknown>).played) >= 5 &&
+    Array.isArray((item.form as Record<string, unknown>).form) &&
+    ((item.form as Record<string, unknown>).form as unknown[]).length >= 5
+  );
+  const fixtureLookup = lookupRecords.find(item => {
+    const candidate = item.fixture && typeof item.fixture === 'object'
+      ? item.fixture as Record<string, unknown>
+      : {};
+    const kickoff = Date.parse(String(candidate.kickoffTime || ''));
+    return Boolean(
+      candidate.id &&
+      Number.isFinite(kickoff) &&
+      kickoff > Date.now() &&
+      sameTeam(candidate.homeTeam, homeTeam) &&
+      sameTeam(candidate.awayTeam, awayTeam)
+    );
+  });
+  const verifiedFixture = fixtureLookup?.fixture as Record<string, unknown> | undefined;
+  const homeForm = homeLookup?.form as Record<string, unknown> | undefined;
+  const awayForm = awayLookup?.form as Record<string, unknown> | undefined;
+  const homeSource = typeof homeLookup?.source === 'string' ? homeLookup.source : '';
+  const awaySource = typeof awayLookup?.source === 'string' ? awayLookup.source : '';
+  const fixtureSource = typeof verifiedFixture?.source === 'string' ? verifiedFixture.source : '';
+  const sources = [...new Set([homeSource, awaySource, fixtureSource].filter(Boolean))];
+
+  if (verifiedFixture && homeForm && awayForm && sources.length > 0) {
+    const researchEvidence: Record<string, unknown> = {
+      provider: 'GENESIS preflight via Zed structured football lookups',
+      sources,
+      fixture: verifiedFixture,
+      teamSamples: {
+        home: Number(homeForm.played),
+        away: Number(awayForm.played),
+      },
+      home: { form: homeForm.form, matchesPlayed: Number(homeForm.played) },
+      away: { form: awayForm.form, matchesPlayed: Number(awayForm.played) },
+      injuriesChecked: false,
+      lineupsChecked: false,
+      marketOdds: null,
+      dataRetrievedAt: new Date().toISOString(),
+    };
+    return {
+      allowed: true,
+      match: { homeTeam, awayTeam, competition: verifiedFixture.competition, kickoffTime: verifiedFixture.kickoffTime },
+      missingInputs: [],
+      marketOddsAvailable: false,
+      evidence: researchEvidence,
+      researchAssisted: true,
+    };
+  }
+
   const missingInputs = Array.isArray(record.missingInputs)
     ? record.missingInputs.filter((value): value is string => typeof value === 'string').slice(0, 12)
     : [];
-  if (!fixtureVerified && missingInputs.length === 0) {
+  if (!fixtureVerified && !fixtureLookup && !missingInputs.some(value => /future fixture/i.test(value))) {
     missingInputs.push('No verified future fixture with confirmed teams and kickoff time. No match prediction is issued.');
   }
-  if (!historyVerified && !missingInputs.some(value => value.includes('five completed matches'))) {
+  if (!historyVerified && (!homeForm || !awayForm) &&
+      !missingInputs.some(value => value.includes('five completed matches'))) {
     missingInputs.push('Insufficient verified recent team history (at least five completed matches per team required). No match prediction is issued.');
   }
   return {
-    allowed: fixtureVerified && historyVerified,
+    allowed: false,
     match,
     missingInputs,
     marketOddsAvailable: Boolean(evidence.marketOdds),
+    evidence,
+    researchAssisted: false,
   };
 }
 
@@ -1940,7 +2044,7 @@ export class PredictionModule implements BrainSubmodule {
     const driftReport = detectForecastDrift(this.forecasts);
     const footballPredictionIntent = task.payload?.predictionIntent === true;
     const footballGate = footballPredictionIntent
-      ? evaluateFootballPredictionEvidence(task.payload?.footballEvidence)
+      ? evaluateFootballPredictionEvidence(task.payload?.footballEvidence, context.actions as unknown as Array<Record<string, unknown>>)
       : null;
     const isGameOrBettingTask = footballPredictionIntent || detectGameOrBettingIntent(task.intent, task.payload);
     const groundingSourcesCount = context.intelligence?.groundingSources?.length ?? 0;
@@ -1986,6 +2090,9 @@ export class PredictionModule implements BrainSubmodule {
       task.payload && Object.keys(task.payload).length > 0
         ? `Context Payload: ${JSON.stringify(task.payload)}`
         : '',
+      footballPredictionIntent && footballGate?.allowed && footballGate.evidence
+        ? `Verified football evidence after host-tool preflight: ${JSON.stringify(footballGate.evidence)}`
+        : '',
       timeSeriesTrend
         ? `Ensemble Time-Series Signal Detected: ${JSON.stringify(timeSeriesTrend)}`
         : '',
@@ -2012,7 +2119,7 @@ export class PredictionModule implements BrainSubmodule {
         model,
         thinkingMode: thinkingMode === 'xhigh' || thinkingMode === 'high' ? 'balanced' : thinkingMode,
         systemInstruction: footballPredictionIntent
-          ? 'You are GENESIS ORACLE v3, the sole football prediction engine for Zed. Use only the structured footballEvidence supplied in the task payload and the grounded sources supplied by the Research module. The evidence gate has already confirmed a future fixture and at least five completed matches for each team. Generate calibrated match scenarios from those facts; clearly separate verified facts from estimates. Never invent injuries, lineups, bookmaker odds, team statistics, kickoff times, or market prices. If bookmaker odds are not present in the evidence, leave marketOptions empty and recommend No Bet / Pass for wagering. Never claim a bet or outcome is guaranteed.'
+          ? 'You are GENESIS ORACLE v3, the sole football prediction engine for Zed. Use only the structured football evidence supplied in the task payload or returned by successful authenticated Zed football lookup actions in this task. The deterministic evidence gate has already confirmed the exact future fixture and at least five completed matches for each team. Do not treat raw search snippets or model-written claims as verified match history. Generate calibrated match scenarios from those facts; clearly separate verified facts from estimates. Never invent injuries, lineups, bookmaker odds, team statistics, kickoff times, or market prices. If bookmaker odds are not present in the evidence, leave marketOptions empty and recommend No Bet / Pass for wagering. Never claim a bet or outcome is guaranteed.'
           : isGameOrBettingTask
             ? 'You are GENESIS ORACLE v3 acting as a disciplined, risk-averse human sports/game analyst. Examine the game in question across 5 human factors: (1) recent form & tactical matchup, (2) injuries/lineups/availability uncertainty, (3) rest/home-away/schedule motivation, (4) weather/venue/pace variance, and (5) market odds & vig across conservative vs risky markets (e.g., Double Chance, Draw No Bet, Alternate Spread/Total vs Moneyline/Parlay). Your goal is to identify the SAFEST conservative option with the lowest downside risk—or honestly advise "No Bet / Pass" if live injuries, ungrounded stats, or thin edges make wagering unsafe. Never claim any bet is guaranteed.'
             : 'You are GENESIS ORACLE v3, the ensemble probabilistic forecasting and decision-theoretic simulation subsystem. Generate 2 to 4 calibrated future scenarios with realistic probabilities, observable leading indicators, execution failure modes, and high-leverage mitigations. Never present uncertain future events as guaranteed certainties.',
@@ -2312,6 +2419,9 @@ export class PredictionModule implements BrainSubmodule {
       : defaultNextStep;
 
     const prediction: PredictionOutput = {
+      ...(footballPredictionIntent && footballGate?.allowed && footballGate.evidence
+        ? { footballEvidence: { predictionAvailable: true, match: footballGate.match, evidence: footballGate.evidence, missingInputs: [] } }
+        : {}),
       scenarios,
       risks: Array.isArray(raw.risks)
         ? raw.risks.filter((r): r is string => typeof r === 'string').slice(0, 6)
