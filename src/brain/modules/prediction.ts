@@ -349,7 +349,7 @@ export function evaluateFootballPredictionEvidence(
     let hostname = '';
     try { hostname = new URL(sourceUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; }
     const trusted = trustedDomains.some(domain => hostname === domain || hostname.endsWith('.' + domain));
-    if (!trusted) return null;
+    if (!trusted || sourceExcerpt.length > 500) return null;
     for (const action of webActions) {
       const output = action.output && typeof action.output === 'object' && !Array.isArray(action.output)
         ? action.output as Record<string, unknown>
