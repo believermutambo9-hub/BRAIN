@@ -520,7 +520,6 @@ function parseBrainTask(body: unknown): { ok: true; task: BrainTask } | { ok: fa
       role,
       maxRefinementCycles,
       minConfidence,
-      groundWithSearch,
       groundWithMaps,
       userLocation,
       verifyIndependently,
