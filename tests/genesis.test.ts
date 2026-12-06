@@ -3462,7 +3462,7 @@ test('Zed host tools execute through the authenticated per-user host bridge', as
       assert.equal(result.toolName, tool.name);
     }
 
-    assert.equal(requests.length, 6);
+    assert.equal(requests.length, 4);
     for (const request of requests) {
       assert.equal(new URL(request.url).origin, 'http://127.0.0.1:10000');
       assert.equal(request.init?.method, 'POST');
