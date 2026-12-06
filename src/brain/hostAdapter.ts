@@ -52,7 +52,6 @@ import type {
   ForecastRecord,
   ForensicTimelineEntry,
   GroundedMapsResponse,
-  GroundedSearchResponse,
   HumanPrivacySettings,
   HumanSocialOutput,
   HumanSocialQualityMetrics,
@@ -144,22 +143,6 @@ export class GenesisHostAdapter {
     return this;
   }
 
-  /** Multimodal & Grounding Studio capabilities directly exposed by GENESIS BRAIN. */
-  async searchGround(query: string, model?: BrainModel): Promise<GroundedSearchResponse> {
-    if (!this.controller.llm.searchGround) {
-      throw new Error('Google Search grounding is not supported by active LLM provider.');
-    }
-    const result = await this.controller.llm.searchGround(query, model);
-    this.controller.logAudit({
-      event: 'studio:search_ground',
-      actor: 'host',
-      role: 'developer',
-      detail: `Executed Google Search grounding (${result.sources.length} source(s)) for "${query.slice(0, 80)}".`,
-      severity: 'info',
-    });
-    return result;
-  }
-
   async mapsGround(
     query: string,
     userLocation?: { latitude: number; longitude: number },
@@ -201,7 +184,6 @@ export class GenesisHostAdapter {
     imageMimeType?: string;
     aspectRatio?: ImageAspectRatio;
     imageSize?: ImageResolutionSize;
-    useSearchGrounding?: boolean;
   }): Promise<ImageGenerationResult> {
     const result = await this.controller.router.generateOrEditImage(input);
     this.controller.logAudit({

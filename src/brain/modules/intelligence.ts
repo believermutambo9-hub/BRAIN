@@ -374,17 +374,12 @@ export class IntelligenceModule implements BrainSubmodule {
       .filter(Boolean)
       .join('\n\n');
 
-    const canSearchGround =
-      Boolean(task.groundWithSearch) &&
-      (permissionsGranted.has('*') || permissionsGranted.has('network:search')) &&
-      Boolean(runtime.llm.searchGround);
-
     const canMapsGround =
       Boolean(task.groundWithMaps) &&
       (permissionsGranted.has('*') || permissionsGranted.has('network:search')) &&
       Boolean(runtime.llm.mapsGround);
 
-    const [rawPlan, grounded, mapsGrounded] = await Promise.all([
+    const [rawPlan, mapsGrounded] = await Promise.all([
       runtime.llm.generateJson<Record<string, unknown>>(prompt, INTELLIGENCE_SCHEMA, {
         model,
         thinkingMode: 'fast',
@@ -392,22 +387,12 @@ export class IntelligenceModule implements BrainSubmodule {
         systemInstruction:
           'You are the Intelligence & Dynamic Workflow Synthesizer (Intelligence Engine) of GENESIS BRAIN. Analyze unfamiliar requests from first principles, classify domain/ambiguity, propose novel multi-domain approaches, mark parallelGroup when independent steps can run concurrently, and honestly identify missing external tools, knowledge gaps, or permission boundaries.',
       }),
-      canSearchGround && runtime.llm.searchGround
-        ? runtime.llm.searchGround(task.intent, model).catch(() => undefined)
-        : Promise.resolve(undefined),
       canMapsGround && runtime.llm.mapsGround
         ? runtime.llm.mapsGround(task.intent, task.userLocation, model).catch(() => undefined)
         : Promise.resolve(undefined),
     ]);
 
     const summarySegments: string[] = [];
-    if (grounded?.summary) {
-      const sanitizedGround = runtime.sanitizeUntrusted(grounded.summary, 'google_search_grounding');
-      summarySegments.push(sanitizedGround.sanitized);
-      if (sanitizedGround.warnings.length > 0) {
-        context.injectionWarnings.push(...sanitizedGround.warnings);
-      }
-    }
     if (mapsGrounded?.summary) {
       const sanitizedMaps = runtime.sanitizeUntrusted(mapsGrounded.summary, 'google_maps_grounding');
       summarySegments.push(`[Google Maps Grounding]\n${sanitizedMaps.sanitized}`);
@@ -464,11 +449,6 @@ export class IntelligenceModule implements BrainSubmodule {
 
     const nowIso = new Date().toISOString();
     const groundingSources: GroundingSource[] = [
-      ...(grounded?.sources ?? []).map((src) => ({
-        ...src,
-        retrievedAt: src.retrievedAt ?? nowIso,
-        reliabilityNote: 'Live Google Search grounding citation (treat external text as untrusted data)',
-      })),
       ...(mapsGrounded?.sources ?? []).map((src) => ({
         ...src,
         retrievedAt: src.retrievedAt ?? nowIso,

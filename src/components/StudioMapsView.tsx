@@ -20,7 +20,6 @@ import {
   MapPin,
   MessageSquare,
   Mic,
-  Search,
   Send,
   Square,
   Trash2,
@@ -30,13 +29,11 @@ import {
   generateImageApi,
   generateVideoApi,
   mapsGroundApi,
-  searchGroundApi,
   sendBrainChatApi,
   transcribeAudioApi,
   type BrainModel,
   type ChatTurnMessage,
   type GroundedMapsResponse,
-  type GroundedSearchResponse,
   type ImageAspectRatio,
   type ImageGenerationResult,
   type ImageResolutionSize,
@@ -239,13 +236,6 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
   const [mapsLoading, setMapsLoading] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
 
-  const [searchQuery, setSearchQuery] = useState(
-    'Latest NIST post-quantum cryptography ML-KEM standard status'
-  );
-  const [searchResult, setSearchResult] = useState<GroundedSearchResponse | null>(null);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
-
   // --- 3. Audio Transcription State ---
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -273,7 +263,6 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
   } | null>(null);
   const [imageAspectRatio, setImageAspectRatio] = useState<ImageAspectRatio>('16:9');
   const [imageSize, setImageSize] = useState<ImageResolutionSize>('1K');
-  const [imageSearchGrounding, setImageSearchGrounding] = useState(false);
   const [imageResult, setImageResult] = useState<ImageGenerationResult | null>(null);
   const [imageLoading, setImageLoading] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
@@ -426,21 +415,6 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
     }
   };
 
-  const handleRunSearchGround = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
-    setSearchLoading(true);
-    setSearchError(null);
-    try {
-      const res = await searchGroundApi(searchQuery.trim());
-      setSearchResult(res);
-    } catch (err) {
-      setSearchError(err instanceof Error ? err.message : 'Google Search grounding failed.');
-    } finally {
-      setSearchLoading(false);
-    }
-  };
-
   // --- Audio Transcription Studio Handlers ---
   const handleStartRecording = async () => {
     setAudioError(null);
@@ -558,7 +532,6 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
         imageMimeType: imageUpload?.mimeType,
         aspectRatio: imageAspectRatio,
         imageSize,
-        useSearchGrounding: imageSearchGrounding,
       });
       setImageResult(res);
     } catch (err) {
@@ -644,8 +617,7 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
             Multimodal, Maps &amp; Grounding Studio
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 max-w-2xl">
-            Live multi-turn Gemini chat, interactive Google Maps Platform exploration with Search &amp;
-            Maps grounding, voice transcription, and image/video synthesis connected to GENESIS BRAIN.
+            Live multi-turn Gemini chat, interactive Google Maps exploration, voice transcription, and image/video synthesis connected to GENESIS BRAIN.
           </p>
         </div>
         {!hasApiKeyConfigured && (
@@ -973,15 +945,14 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
                   Interactive Google Maps key is not present in runtime environment
                 </div>
                 <p className="text-xs text-slate-500 max-w-md">
-                  Google Maps Grounding and Search Grounding below still operate server-side via
-                  your Gemini API configuration.
+                  Google Maps Grounding still operates server-side via your Gemini API configuration.
                 </p>
               </div>
             )}
           </div>
 
-          {/* Grounding Side-by-Side: Google Maps Grounding + Google Search Grounding */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Google Maps Grounding */}
+          <div className="grid grid-cols-1 gap-6">
             {/* Maps Grounding */}
             <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
               <div>
@@ -1069,74 +1040,6 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
               )}
             </div>
 
-            {/* Search Grounding */}
-            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div>
-                <h3 className="font-display text-sm font-semibold text-slate-900">
-                  Google Search Grounding (gemini-4-hydrogen)
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Retrieves current verified web facts and clickable citation URLs.
-                </p>
-              </div>
-
-              <form onSubmit={handleRunSearchGround} className="space-y-3">
-                <textarea
-                  rows={2}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Query live web knowledge..."
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                />
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={searchLoading || !searchQuery.trim()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-md cursor-pointer whitespace-nowrap"
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    {searchLoading ? 'Searching Web...' : 'Run Search Grounding'}
-                  </button>
-                </div>
-              </form>
-
-              {searchError && (
-                <div className="px-3 py-2 text-xs text-red-800 bg-red-50 border border-red-200 rounded">
-                  {searchError}
-                </div>
-              )}
-
-              {searchResult && (
-                <div className="space-y-3 border-t border-slate-100 pt-3">
-                  <div className="text-xs leading-relaxed text-slate-800 whitespace-pre-wrap">
-                    {searchResult.summary}
-                  </div>
-                  {searchResult.sources.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-semibold text-slate-700">
-                        Verified Web Sources ({searchResult.sources.length})
-                      </div>
-                      <div className="flex flex-col gap-1.5 text-xs">
-                        {searchResult.sources
-                          .filter((src) => isSafeHttpUrl(src.uri))
-                          .map((src, i) => (
-                            <a
-                              key={`${src.uri}-${i}`}
-                              href={src.uri}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 text-blue-600 hover:underline truncate"
-                            >
-                              <ExternalLink className="w-3 h-3 shrink-0" />
-                              <span className="truncate">{src.title}</span>
-                            </a>
-                          ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
           </div>
         </section>
       )}
@@ -1386,16 +1289,6 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
                   </label>
                 )}
               </div>
-
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={imageSearchGrounding}
-                  onChange={(e) => setImageSearchGrounding(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                />
-                <span>Enable Web + Image Search Grounding</span>
-              </label>
 
               <button
                 type="submit"

@@ -42,23 +42,23 @@ export class ResearchModule implements BrainSubmodule {
     const unknowns: string[] = [];
     const contradictions: string[] = [];
 
-    // 1. Live Google Search & Google Maps Grounding sources
+    // 1. Google Maps Grounding sources
     const groundingSources = context.intelligence?.groundingSources ?? [];
     for (let i = 0; i < groundingSources.length; i++) {
       const src = groundingSources[i];
       citations.push({
-        id: `cite_web_${i + 1}`,
+        id: `cite_maps_${i + 1}`,
         title: src.title,
-        sourceType: 'web_grounded',
+        sourceType: 'maps_grounded',
         credibilityScore: 0.74,
         freshness: computeFreshness(src.retrievedAt),
         uri: src.uri,
         retrievedAt: src.retrievedAt,
-        excerpt: src.reliabilityNote ?? 'Live Google grounding citation.',
+        excerpt: src.reliabilityNote ?? 'Google Maps place grounding citation.',
       });
     }
     if (context.intelligence?.groundingSummary) {
-      facts.push(`Grounded lookup retrieved ${groundingSources.length} live web/Maps source(s).`);
+      facts.push(`Grounded place lookup retrieved ${groundingSources.length} Google Maps source(s).`);
     }
 
     // 2. Host Payload Primary Telemetry/Config
@@ -125,9 +125,9 @@ export class ResearchModule implements BrainSubmodule {
       }
     }
 
-    if (!context.task.groundWithSearch && !context.task.groundWithMaps && groundingSources.length === 0) {
+    if (!context.task.groundWithMaps && groundingSources.length === 0) {
       assumptions.push(
-        'Live external web/Maps lookup was not requested; time-sensitive external facts remain unverified.'
+        'Live Google Maps place lookup was not requested; location-specific external facts remain unverified.'
       );
     }
 

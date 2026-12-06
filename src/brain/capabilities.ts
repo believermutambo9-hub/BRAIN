@@ -72,7 +72,7 @@ export class CapabilityRegistry {
         name: 'Scientific & Multi-Source Research Pack',
         domain: 'research',
         pack: 'research-knowledge',
-        description: 'Retrieves live web facts via Google Search grounding, cross-checks citations, checks freshness, and separates fact from estimate.',
+        description: 'Synthesizes supplied scientific and multi-source evidence, checks citation credibility and freshness, and separates facts from estimates.',
         boundary: 'direct',
         recommendedModel: 'gemini-4-hydrogen',
         requiredPermissions: ['network:search'],

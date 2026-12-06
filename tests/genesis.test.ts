@@ -783,7 +783,6 @@ test('Engine 7 (Research) & Engine 8 (Multimodal): binary header verification, C
       id: 'tsk_res',
       intent: 'Evaluate cache cluster stability.',
       payload: { historicLatencyMs: [120, 150, 180] },
-      groundWithSearch: false,
     },
     cycle: 1,
     role: 'developer',
@@ -2804,28 +2803,12 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
   const baseMock = createMockLlm();
   let capturedMapsQuery: string | undefined;
   let capturedUserLocation: { latitude: number; longitude: number } | undefined;
-  let capturedSearchQuery: string | undefined;
 
   const studioMockLlm: LLMProvider = {
     name: 'mock-studio-llm',
     generateText: (prompt, options) => baseMock.generateText(prompt, options),
     generateJson: (prompt, schema, options) => baseMock.generateJson(prompt, schema, options),
     embed: (text) => baseMock.embed!(text),
-    async searchGround(query, model) {
-      baseMock.calls.push({ method: 'searchGround', model });
-      capturedSearchQuery = query;
-      return {
-        summary: 'Verified web source confirms Ferry Building hours.',
-        sources: [
-          {
-            title: 'SF Port Directory',
-            uri: 'https://sfport.com/ferry-building',
-            retrievedAt: '2026-12-01T00:00:00.000Z',
-            reliabilityNote: 'Google Search Grounding',
-          },
-        ],
-      };
-    },
     async mapsGround(query, userLocation, model) {
       baseMock.calls.push({ method: 'mapsGround', model });
       capturedMapsQuery = query;
@@ -2896,30 +2879,27 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
     },
   };
 
-  // 3. Dispatch task with groundWithMaps + groundWithSearch + userLocation
+  // 3. Dispatch task with Google Maps grounding + userLocation
   const genesis = createGenesisHostIntegration({ llm: studioMockLlm });
   const dispatchResult = await genesis.processTask({
     intent: 'Find top coffee shops near San Francisco Ferry Building and verify open hours',
     groundWithMaps: true,
-    groundWithSearch: true,
     userLocation: { latitude: 37.7955, longitude: -122.3937 },
     targetModules: ['intelligence', 'research', 'reasoning', 'verification'],
     permissionsGranted: ['network:search', 'sandbox:exec', 'code:generate', 'automation:execute'],
   });
 
-  assert.equal(capturedSearchQuery, 'Find top coffee shops near San Francisco Ferry Building and verify open hours');
   assert.equal(capturedMapsQuery, 'Find top coffee shops near San Francisco Ferry Building and verify open hours');
   assert.deepEqual(capturedUserLocation, { latitude: 37.7955, longitude: -122.3937 });
 
-  // Both searchGround and mapsGround ran separately and merged citations cleanly
+  // Maps grounding supplies place evidence without any web-search connection.
   const uris = dispatchResult.groundingSources.map((s) => s.uri);
-  assert.ok(uris.includes('https://sfport.com/ferry-building'));
   assert.ok(uris.includes('https://maps.google.com/?cid=12345'));
+  assert.equal(uris.includes('https://sfport.com/ferry-building'), false);
 
-  // Research citations reflect grounded web/maps provenance
   const citationUris = (dispatchResult.researchDetails?.citations ?? []).map((c) => c.uri);
   assert.ok(citationUris.includes('https://maps.google.com/?cid=12345'));
-  assert.ok(citationUris.includes('https://sfport.com/ferry-building'));
+  assert.equal(citationUris.includes('https://sfport.com/ferry-building'), false);
 
   // Sanitization caught the injected instruction embedded in maps summary
   assert.ok(
@@ -2929,9 +2909,6 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
   );
 
   // 4. GenesisHostAdapter Studio delegations & audit trail
-  const searchOut = await genesis.searchGround('SF Ferry Building hours');
-  assert.equal(searchOut.sources[0]?.uri, 'https://sfport.com/ferry-building');
-
   const mapsOut = await genesis.mapsGround('coffee near me', { latitude: 37.7955, longitude: -122.3937 });
   assert.equal(mapsOut.places[0]?.title, 'Blue Bottle Coffee - Ferry Building');
 
@@ -2973,7 +2950,6 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
 
   const auditEvents = genesis.listAuditLogs(20).map((entry) => entry.event);
   for (const expectedEvent of [
-    'studio:search_ground',
     'studio:maps_ground',
     'studio:audio_transcribe',
     'studio:image_generate',
@@ -3085,9 +3061,6 @@ test('25. Brain Upgrades: domain-adaptive re-routing, refinement convergence tra
     name: 'ungrounded-live-mock',
     generateText: baseMock.generateText.bind(baseMock),
     embed: baseMock.embed?.bind(baseMock),
-    async searchGround() {
-      return { summary: '', sources: [] };
-    },
     async generateJson<T extends Record<string, unknown>>(
       prompt: string,
       schema: Record<string, unknown>,
@@ -3108,7 +3081,6 @@ test('25. Brain Upgrades: domain-adaptive re-routing, refinement convergence tra
   const ungroundedGenesis = createGenesisHostIntegration({ llm: ungroundedMock });
   const ungroundedRun = await ungroundedGenesis.processTask({
     intent: 'Check live open status for Ferry Building espresso bar',
-    groundWithSearch: true,
     permissionsGranted: ['network:search', 'sandbox:exec', 'automation:execute'],
     targetModules: ['intelligence', 'reasoning', 'verification'],
   });
@@ -3352,8 +3324,6 @@ test('Zed host tools expose only bounded read-only capabilities to GENESIS', () 
   const tools = createZedHostTools();
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
-    'zed_web_search',
-    'zed_news_search',
     'zed_football_lookup',
     'zed_live_data_lookup',
     'zed_memory_search',
@@ -3361,8 +3331,8 @@ test('Zed host tools expose only bounded read-only capabilities to GENESIS', () 
   ]);
   assert.equal(tools.every((tool) => !tool.requiresApproval), true);
   assert.equal(tools.find((tool) => tool.name === 'zed_memory_search')?.requiredPermissions?.length, 0);
-  assert.equal(tools.find((tool) => tool.name === 'zed_web_search')?.requiredPermissions?.includes('network:search'), true);
   assert.equal(tools.find((tool) => tool.name === 'zed_provider_status')?.parameters.query, undefined);
+  assert.equal(names.some((name) => name === 'zed_web_search' || name === 'zed_news_search'), false);
 });
 
 
@@ -3412,6 +3382,69 @@ test('GENESIS football prediction gate requires a verified future fixture and fi
     missingInputs: [],
   });
   assert.equal(wrongFixture.allowed, false);
+});
+
+
+test('GENESIS accepts verified structured football lookups when the primary evidence package is incomplete', () => {
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const form = { played: 5, form: ['W', 'D', 'W', 'L', 'W'] };
+  const actions = [
+    {
+      toolName: 'zed_football_lookup',
+      status: 'executed',
+      output: { evidence: { team: 'Arsenal', form, source: 'ESPN public scoreboard' } },
+    },
+    {
+      toolName: 'zed_football_lookup',
+      status: 'executed',
+      output: { evidence: { team: 'Chelsea', form: { ...form, form: ['D', 'W', 'L', 'W', 'D'] }, source: 'ESPN public scoreboard' } },
+    },
+    {
+      toolName: 'zed_football_lookup',
+      status: 'executed',
+      output: {
+        evidence: {
+          kind: 'upcoming_fixture',
+          fixture: {
+            id: 'espn:fixture-123',
+            kickoffTime: future,
+            homeTeam: 'Arsenal',
+            awayTeam: 'Chelsea',
+            competition: 'Premier League',
+            source: 'ESPN public fixtures',
+          },
+        },
+      },
+    },
+  ];
+  const result = evaluateFootballPredictionEvidence({
+    predictionAvailable: false,
+    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
+    evidence: null,
+    missingInputs: ['Structured provider history is incomplete.'],
+  }, actions);
+
+  assert.equal(result.allowed, true);
+  assert.equal(result.researchAssisted, true);
+  assert.equal(result.marketOddsAvailable, false);
+  assert.equal(result.evidence?.teamSamples && (result.evidence.teamSamples as Record<string, number>).home, 5);
+  assert.equal((result.evidence?.fixture as Record<string, unknown>).id, 'espn:fixture-123');
+});
+
+
+test('GENESIS rejects failed football lookups when structured evidence is insufficient', () => {
+  const result = evaluateFootballPredictionEvidence({
+    predictionAvailable: false,
+    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
+    evidence: null,
+    missingInputs: [],
+  }, [
+    { toolName: 'zed_football_lookup', status: 'failed', output: { evidence: { team: 'Arsenal', form: { played: 10, form: ['W','W','W','W','W'] } } } },
+  ]);
+  assert.equal(result.allowed, false);
+  assert.equal(result.researchAssisted, false);
+  assert.ok(result.missingInputs.some((item) => item.includes('verified future fixture')));
+  assert.ok(result.missingInputs.some((item) => item.includes('five completed matches')));
 });
 
 

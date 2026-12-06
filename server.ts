@@ -239,24 +239,6 @@ if (integrationRegistry.getDescriptor('github')?.configured) {
 // introduced and permission checks remain in the Action engine.
 if (process.env.GEMINI_API_KEY?.trim()) {
   genesis.bindHostTool({
-    name: 'genesis_google_search_grounding',
-    description: 'Ground current factual answers with native Google Search evidence and source metadata.',
-    domain: 'research',
-    tags: ['google-search', 'grounding', 'sources', 'current'],
-    requiredPermissions: ['network:search'],
-    parameters: {
-      query: { type: 'string', description: 'Specific factual search query.', required: true },
-    },
-    execute: async (args) => {
-      const result = await genesis.searchGround(String(args.query));
-      return {
-        summary: String(result.summary || '').slice(0, 12000),
-        sources: Array.isArray(result.sources) ? result.sources.slice(0, 10) : [],
-      };
-    },
-  });
-
-  genesis.bindHostTool({
     name: 'genesis_google_maps_grounding',
     description: 'Ground place and geographic questions with native Google Maps place results.',
     domain: 'research',
@@ -461,14 +443,6 @@ function parseBrainTask(body: unknown): { ok: true; task: BrainTask } | { ok: fa
     minConfidence = record.minConfidence;
   }
 
-  let groundWithSearch: boolean | undefined;
-  if (record.groundWithSearch !== undefined) {
-    if (typeof record.groundWithSearch !== 'boolean') {
-      return { ok: false, error: 'Field "groundWithSearch" must be a boolean.' };
-    }
-    groundWithSearch = record.groundWithSearch;
-  }
-
   let groundWithMaps: boolean | undefined;
   if (record.groundWithMaps !== undefined) {
     if (typeof record.groundWithMaps !== 'boolean') {
@@ -546,7 +520,6 @@ function parseBrainTask(body: unknown): { ok: true; task: BrainTask } | { ok: fa
       role,
       maxRefinementCycles,
       minConfidence,
-      groundWithSearch,
       groundWithMaps,
       userLocation,
       verifyIndependently,
@@ -794,25 +767,6 @@ async function startServer(): Promise<void> {
 
   // --- GENESIS Multimodal, Maps Grounding & Chat Studio Routes ---
 
-  app.post('/api/brain/ground/search', async (req: Request, res: Response) => {
-    const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
-    if (!query || query.length > 4000) {
-      res.status(400).json({ error: 'Field "query" is required (1..4000 chars).' });
-      return;
-    }
-    const model =
-      typeof req.body?.model === 'string' && VALID_MODELS.has(req.body.model as BrainModel)
-        ? (req.body.model as BrainModel)
-        : undefined;
-    try {
-      const result = await genesis.searchGround(query, model);
-      res.json(result);
-    } catch (err) {
-      const formatted = formatApiError(err);
-      res.status(formatted.status).json({ error: formatted.message });
-    }
-  });
-
   app.post('/api/brain/ground/maps', async (req: Request, res: Response) => {
     const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
     if (!query || query.length > 4000) {
@@ -893,7 +847,6 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Field "imageSize" must be one of 1K, 2K, 4K.' });
       return;
     }
-    const useSearchGrounding = Boolean(req.body?.useSearchGrounding);
 
     try {
       const result = await genesis.generateOrEditImage({
@@ -902,7 +855,6 @@ async function startServer(): Promise<void> {
         imageMimeType,
         aspectRatio: aspectRatioRaw as ImageAspectRatio,
         imageSize: imageSizeRaw as ImageResolutionSize,
-        useSearchGrounding,
       });
       res.json(result);
     } catch (err) {

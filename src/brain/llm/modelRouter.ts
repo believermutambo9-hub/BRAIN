@@ -5,7 +5,6 @@ import type {
   ChatTurnRequest,
   ChatTurnResponse,
   GroundedMapsResponse,
-  GroundedSearchResponse,
   ImageAspectRatio,
   ImageGenerationResult,
   ImageResolutionSize,
@@ -495,13 +494,6 @@ export class ModelRouter implements LLMProvider {
     return vec;
   }
 
-  async searchGround(query: string, model?: BrainModel): Promise<GroundedSearchResponse> {
-    if (!this.primary.searchGround) {
-      return { summary: '', sources: [] };
-    }
-    return this.primary.searchGround(query, model);
-  }
-
   async mapsGround(
     query: string,
     userLocation?: { latitude: number; longitude: number },
@@ -530,7 +522,6 @@ export class ModelRouter implements LLMProvider {
     imageMimeType?: string;
     aspectRatio?: ImageAspectRatio;
     imageSize?: ImageResolutionSize;
-    useSearchGrounding?: boolean;
   }): Promise<ImageGenerationResult> {
     if (!this.primary.generateOrEditImage) {
       throw new Error('Image generation provider method is not configured.');
