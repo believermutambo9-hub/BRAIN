@@ -189,8 +189,6 @@ export interface BrainTask {
   maxRefinementCycles?: number;
   /** Confidence threshold (0..1) below which the controller triggers self-correction. */
   minConfidence?: number;
-  /** Enable live Google Search grounding when research/current facts are needed. */
-  groundWithSearch?: boolean;
   /** Enable live Google Maps grounding for geospatial/place intelligence. */
   groundWithMaps?: boolean;
   /** Optional geolocation coordinates attached by host for Google Maps grounding. */
@@ -1225,11 +1223,6 @@ export interface LLMGenerateOptions {
   permissionsGranted?: Set<string>;
 }
 
-export interface GroundedSearchResponse {
-  summary: string;
-  sources: GroundingSource[];
-}
-
 export interface MapsGroundingPlace {
   title: string;
   uri: string;
@@ -1307,7 +1300,6 @@ export interface LLMProvider {
     options?: LLMGenerateOptions
   ): Promise<T>;
   embed?(text: string): Promise<number[] | undefined>;
-  searchGround?(query: string, model?: BrainModel): Promise<GroundedSearchResponse>;
   mapsGround?(
     query: string,
     userLocation?: { latitude: number; longitude: number },
@@ -1324,7 +1316,6 @@ export interface LLMProvider {
     imageMimeType?: string;
     aspectRatio?: ImageAspectRatio;
     imageSize?: ImageResolutionSize;
-    useSearchGrounding?: boolean;
   }): Promise<ImageGenerationResult>;
   generateVideo?(input: {
     prompt: string;
