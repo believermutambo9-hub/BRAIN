@@ -1373,10 +1373,18 @@ export class BrainController implements BrainRuntime {
       completedCycles = cycle;
 
       await this.runStage('reasoning', context, requestedTargets, trace, markError);
+      const footballPredictionIntent = task.payload?.predictionIntent === true;
+      // Football research actions must run before Oracle evaluates its evidence gate.
+      // Other workflows retain the original prediction/decision/action ordering.
+      if (footballPredictionIntent) {
+        await this.runStage('action', context, requestedTargets, trace, markError);
+      }
       await this.runStage('prediction', context, requestedTargets, trace, markError);
       await Promise.all([
         this.runStage('decision', context, requestedTargets, trace, markError),
-        this.runStage('action', context, requestedTargets, trace, markError),
+        ...(footballPredictionIntent ? [] : [
+          this.runStage('action', context, requestedTargets, trace, markError),
+        ]),
       ]);
 
       const cycleDisagreements = this.detectFourEngineDisagreements(context);
