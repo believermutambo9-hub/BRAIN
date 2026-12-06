@@ -766,7 +766,6 @@ test('Engine 7 (Research) & Engine 8 (Multimodal): binary header verification, C
       id: 'tsk_res',
       intent: 'Evaluate cache cluster stability.',
       payload: { historicLatencyMs: [120, 150, 180] },
-      groundWithSearch: false,
     },
     cycle: 1,
     role: 'developer',
