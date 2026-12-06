@@ -310,7 +310,6 @@ export function WorkbenchView({
   const [mode, setMode] = useState<ThinkingMode>('xhigh');
   const [model, setModel] = useState<BrainModel>('gemini-4-hydrogen');
   const [maxRefinementCycles, setMaxRefinementCycles] = useState<number>(2);
-  const [groundWithSearch, setGroundWithSearch] = useState<boolean>(false);
   const [groundWithMaps, setGroundWithMaps] = useState<boolean>(false);
   const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [geoNotice, setGeoNotice] = useState<string | null>(null);
@@ -438,7 +437,6 @@ export function WorkbenchView({
       mode,
       model,
       maxRefinementCycles,
-      groundWithSearch,
       groundWithMaps,
       userLocation: userLocation ?? undefined,
       permissionsGranted,
