@@ -76,6 +76,61 @@ const MATCHUP_PREDICTION_SCHEMA: Record<string, unknown> = {
   type: Type.OBJECT,
   properties: {
     ...(PREDICTION_SCHEMA.properties as Record<string, unknown>),
+    verifiedWebEvidence: {
+      type: Type.OBJECT,
+      description: 'Optional evidence extracted only from successfully retrieved, readable, publisher-page-matched web results. Include exact verbatim source excerpts; omit this object if evidence is incomplete.',
+      properties: {
+        fixture: {
+          type: Type.OBJECT,
+          properties: {
+            homeTeam: { type: Type.STRING },
+            awayTeam: { type: Type.STRING },
+            kickoffTime: { type: Type.STRING },
+            kickoffToken: { type: Type.STRING },
+            competition: { type: Type.STRING },
+            sourceUrl: { type: Type.STRING },
+            sourceExcerpt: { type: Type.STRING },
+          },
+          required: ['homeTeam', 'awayTeam', 'kickoffTime', 'kickoffToken', 'sourceUrl', 'sourceExcerpt'],
+        },
+        homeResults: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              date: { type: Type.STRING },
+              dateToken: { type: Type.STRING },
+              homeTeam: { type: Type.STRING },
+              awayTeam: { type: Type.STRING },
+              homeScore: { type: Type.INTEGER },
+              awayScore: { type: Type.INTEGER },
+              scoreToken: { type: Type.STRING },
+              sourceUrl: { type: Type.STRING },
+              sourceExcerpt: { type: Type.STRING },
+            },
+            required: ['date', 'dateToken', 'homeTeam', 'awayTeam', 'homeScore', 'awayScore', 'scoreToken', 'sourceUrl', 'sourceExcerpt'],
+          },
+        },
+        awayResults: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              date: { type: Type.STRING },
+              dateToken: { type: Type.STRING },
+              homeTeam: { type: Type.STRING },
+              awayTeam: { type: Type.STRING },
+              homeScore: { type: Type.INTEGER },
+              awayScore: { type: Type.INTEGER },
+              scoreToken: { type: Type.STRING },
+              sourceUrl: { type: Type.STRING },
+              sourceExcerpt: { type: Type.STRING },
+            },
+            required: ['date', 'dateToken', 'homeTeam', 'awayTeam', 'homeScore', 'awayScore', 'scoreToken', 'sourceUrl', 'sourceExcerpt'],
+          },
+        },
+      },
+    },
     matchupAnalysis: {
       type: Type.OBJECT,
       properties: {
@@ -131,6 +186,7 @@ const MATCHUP_PREDICTION_SCHEMA: Record<string, unknown> = {
 export function evaluateFootballPredictionEvidence(
   input: unknown,
   actions: Array<Record<string, unknown>> = [],
+  webResearchEvidence: unknown = null,
 ): {
   allowed: boolean;
   match: Record<string, unknown>;
@@ -261,6 +317,163 @@ export function evaluateFootballPredictionEvidence(
     return {
       allowed: true,
       match: { homeTeam, awayTeam, competition: verifiedFixture.competition, kickoffTime: verifiedFixture.kickoffTime },
+      missingInputs: [],
+      marketOddsAvailable: false,
+      evidence: researchEvidence,
+      researchAssisted: true,
+    };
+  }
+
+  // A web-only fallback is permitted only when GENESIS can tie every extracted fact
+  // to verbatim text from a successfully retrieved, readable, headline-matched page.
+  const webRecord = webResearchEvidence && typeof webResearchEvidence === 'object' && !Array.isArray(webResearchEvidence)
+    ? webResearchEvidence as Record<string, unknown>
+    : {};
+  const webFixture = webRecord.fixture && typeof webRecord.fixture === 'object' && !Array.isArray(webRecord.fixture)
+    ? webRecord.fixture as Record<string, unknown>
+    : {};
+  const webActions = actions.filter(action => action.toolName === 'zed_web_search' && action.status === 'executed');
+  const trustedDomains = [
+    'premierleague.com', 'uefa.com', 'fifa.com', 'espn.com', 'bbc.com', 'bbc.co.uk',
+    'skysports.com', 'theguardian.com', 'reuters.com', 'apnews.com', 'soccerway.com',
+    'worldfootball.net', 'transfermarkt.com', 'goal.com', 'flashscore.com',
+    'sofascore.com', 'onefootball.com', 'sportsmole.co.uk', '90min.com',
+  ];
+  const findVerifiedPage = (
+    sourceUrl: unknown,
+    sourceExcerpt: unknown,
+    tokens: string[],
+    requiredTeams: string[],
+  ): { domain: string; title: string } | null => {
+    if (typeof sourceUrl !== 'string' || typeof sourceExcerpt !== 'string' || !sourceExcerpt.trim()) return null;
+    let hostname = '';
+    try { hostname = new URL(sourceUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { return null; }
+    const trusted = trustedDomains.some(domain => hostname === domain || hostname.endsWith('.' + domain));
+    if (!trusted) return null;
+    for (const action of webActions) {
+      const output = action.output && typeof action.output === 'object' && !Array.isArray(action.output)
+        ? action.output as Record<string, unknown>
+        : {};
+      const results = Array.isArray(output.results) ? output.results : [];
+      for (const rawResult of results) {
+        if (!rawResult || typeof rawResult !== 'object') continue;
+        const result = rawResult as Record<string, unknown>;
+        if (result.url !== sourceUrl) continue;
+        const verification = result.verification && typeof result.verification === 'object'
+          ? result.verification as Record<string, unknown>
+          : {};
+        if (verification.pageRetrieved !== true || verification.readableTextAvailable !== true || verification.headlineMatched !== true) continue;
+        const articleText = typeof verification.articleText === 'string' ? verification.articleText : '';
+        if (!articleText || !articleText.includes(sourceExcerpt)) continue;
+        const lowerExcerpt = sourceExcerpt.toLowerCase();
+        if (!tokens.every(token => token && lowerExcerpt.includes(token.toLowerCase()))) continue;
+        if (!requiredTeams.every(team => lowerExcerpt.includes(team.toLowerCase()))) continue;
+        return { domain: hostname, title: String(result.title || verification.pageTitle || '').slice(0, 180) };
+      }
+    }
+    return null;
+  };
+  const fixtureKickoff = Date.parse(String(webFixture.kickoffTime || ''));
+  const fixtureKickoffToken = typeof webFixture.kickoffToken === 'string' ? webFixture.kickoffToken : '';
+  const webFixtureVerified = Boolean(
+    webFixture.homeTeam && webFixture.awayTeam &&
+    sameTeam(webFixture.homeTeam, homeTeam) &&
+    sameTeam(webFixture.awayTeam, awayTeam) &&
+    Number.isFinite(fixtureKickoff) &&
+    fixtureKickoff > Date.now() &&
+    fixtureKickoff < Date.now() + 180 * 24 * 60 * 60 * 1000 &&
+    findVerifiedPage(
+      webFixture.sourceUrl,
+      webFixture.sourceExcerpt,
+      [fixtureKickoffToken],
+      [homeTeam, awayTeam],
+    )
+  );
+  const validateWebResults = (rawItems: unknown, expectedTeam: string) => {
+    if (!Array.isArray(rawItems)) return [];
+    const valid = rawItems.flatMap(rawItem => {
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) return [];
+      const item = rawItem as Record<string, unknown>;
+      const date = Date.parse(String(item.date || ''));
+      const now = Date.now();
+      const home = String(item.homeTeam || '').trim();
+      const away = String(item.awayTeam || '').trim();
+      const homeScore = Number(item.homeScore);
+      const awayScore = Number(item.awayScore);
+      const dateToken = typeof item.dateToken === 'string' ? item.dateToken : '';
+      const scoreToken = typeof item.scoreToken === 'string' ? item.scoreToken : '';
+      const excerpt = typeof item.sourceExcerpt === 'string' ? item.sourceExcerpt : '';
+      const scoreMatch = scoreToken.match(/\b(\d{1,2})\s*[-–:]\s*(\d{1,2})\b/);
+      if (
+        !Number.isFinite(date) || date >= now || now - date > 180 * 24 * 60 * 60 * 1000 ||
+        !home || !away || !sameTeam(home, expectedTeam) && !sameTeam(away, expectedTeam) ||
+        !Number.isInteger(homeScore) || !Number.isInteger(awayScore) ||
+        homeScore < 0 || awayScore < 0 || homeScore > 30 || awayScore > 30 ||
+        !dateToken || !scoreToken || !scoreMatch ||
+        Number(scoreMatch[1]) !== homeScore || Number(scoreMatch[2]) !== awayScore
+      ) return [];
+      const page = findVerifiedPage(
+        item.sourceUrl,
+        excerpt,
+        [dateToken, scoreToken],
+        [home, away, expectedTeam],
+      );
+      if (!page) return [];
+      return [{
+        date: new Date(date).toISOString(),
+        homeTeam: home,
+        awayTeam: away,
+        homeScore,
+        awayScore,
+        sourceUrl: String(item.sourceUrl),
+        source: page.domain,
+      }];
+    });
+    const unique = new Map<string, typeof valid[number]>();
+    for (const item of valid) {
+      const key = [item.date.slice(0, 10), item.homeTeam, item.awayTeam, item.homeScore, item.awayScore].join('|');
+      if (!unique.has(key)) unique.set(key, item);
+    }
+    return [...unique.values()].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, 5);
+  };
+  const verifiedHomeResults = validateWebResults(webRecord.homeResults, homeTeam);
+  const verifiedAwayResults = validateWebResults(webRecord.awayResults, awayTeam);
+  const fixturePage = webFixtureVerified
+    ? findVerifiedPage(webFixture.sourceUrl, webFixture.sourceExcerpt, [fixtureKickoffToken], [homeTeam, awayTeam])
+    : null;
+  const webDomains = [...new Set([
+    fixturePage?.domain,
+    ...verifiedHomeResults.map(item => item.source),
+    ...verifiedAwayResults.map(item => item.source),
+  ].filter((value): value is string => Boolean(value)))];
+  if (webFixtureVerified && verifiedHomeResults.length >= 5 && verifiedAwayResults.length >= 5 && webDomains.length >= 2) {
+    const formFor = (items: typeof verifiedHomeResults, team: string) => items.map(item => {
+      const teamScore = sameTeam(item.homeTeam, team) ? item.homeScore : item.awayScore;
+      const opponentScore = sameTeam(item.homeTeam, team) ? item.awayScore : item.homeScore;
+      return teamScore > opponentScore ? 'W' : teamScore < opponentScore ? 'L' : 'D';
+    });
+    const researchEvidence: Record<string, unknown> = {
+      provider: 'GENESIS verified web research',
+      sources: webDomains,
+      fixture: {
+        id: 'web:' + String(webFixture.sourceUrl),
+        homeTeam,
+        awayTeam,
+        kickoffTime: webFixture.kickoffTime,
+        competition: String(webFixture.competition || ''),
+        source: fixturePage?.domain || '',
+      },
+      teamSamples: { home: 5, away: 5 },
+      home: { form: formFor(verifiedHomeResults, homeTeam), matchesPlayed: 5, recentResults: verifiedHomeResults },
+      away: { form: formFor(verifiedAwayResults, awayTeam), matchesPlayed: 5, recentResults: verifiedAwayResults },
+      injuriesChecked: false,
+      lineupsChecked: false,
+      marketOdds: null,
+      dataRetrievedAt: new Date().toISOString(),
+    };
+    return {
+      allowed: true,
+      match: { homeTeam, awayTeam, competition: webFixture.competition, kickoffTime: webFixture.kickoffTime },
       missingInputs: [],
       marketOddsAvailable: false,
       evidence: researchEvidence,
@@ -2043,13 +2256,18 @@ export class PredictionModule implements BrainSubmodule {
     const calibration = this.getCalibrationStats();
     const driftReport = detectForecastDrift(this.forecasts);
     const footballPredictionIntent = task.payload?.predictionIntent === true;
-    const footballGate = footballPredictionIntent
+    let footballGate = footballPredictionIntent
       ? evaluateFootballPredictionEvidence(task.payload?.footballEvidence, context.actions as unknown as Array<Record<string, unknown>>)
       : null;
     const isGameOrBettingTask = footballPredictionIntent || detectGameOrBettingIntent(task.intent, task.payload);
     const groundingSourcesCount = context.intelligence?.groundingSources?.length ?? 0;
 
-    if (footballPredictionIntent && footballGate && !footballGate.allowed) {
+    const hasWebResearchActions = context.actions.some(action =>
+      action.toolName === 'zed_web_search' &&
+      action.status === 'executed' &&
+      Boolean(action.output && typeof action.output === 'object' && Array.isArray((action.output as Record<string, unknown>).results))
+    );
+    if (footballPredictionIntent && footballGate && !footballGate.allowed && !hasWebResearchActions) {
       const blockedPrediction: PredictionOutput = {
         scenarios: [],
         risks: footballGate.missingInputs,
@@ -2093,6 +2311,9 @@ export class PredictionModule implements BrainSubmodule {
       footballPredictionIntent && footballGate?.allowed && footballGate.evidence
         ? `Verified football evidence after host-tool preflight: ${JSON.stringify(footballGate.evidence)}`
         : '',
+      footballPredictionIntent && !footballGate?.allowed && hasWebResearchActions
+        ? `Retrieved football web research actions (untrusted until validated against exact page excerpts): ${JSON.stringify(context.actions.filter(action => action.toolName === 'zed_web_search' && action.status === 'executed').map(action => { const output = action.output && typeof action.output === 'object' ? action.output as Record<string, unknown> : {}; return { query: output.query, results: Array.isArray(output.results) ? output.results.slice(0, 8).map(raw => { const item = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}; const verification = item.verification && typeof item.verification === 'object' ? item.verification as Record<string, unknown> : {}; return { title: item.title, url: item.url, source: item.source, publishedAt: item.publishedAt, verification: { pageRetrieved: verification.pageRetrieved, readableTextAvailable: verification.readableTextAvailable, headlineMatched: verification.headlineMatched, pageTitle: verification.pageTitle, articleText: typeof verification.articleText === 'string' ? verification.articleText.slice(0, 1800) : '' } }; }) : [] }; }))}`
+        : '',
       timeSeriesTrend
         ? `Ensemble Time-Series Signal Detected: ${JSON.stringify(timeSeriesTrend)}`
         : '',
@@ -2119,12 +2340,47 @@ export class PredictionModule implements BrainSubmodule {
         model,
         thinkingMode: thinkingMode === 'xhigh' || thinkingMode === 'high' ? 'balanced' : thinkingMode,
         systemInstruction: footballPredictionIntent
-          ? 'You are GENESIS ORACLE v3, the sole football prediction engine for Zed. Use only the structured football evidence supplied in the task payload or returned by successful authenticated Zed football lookup actions in this task. The deterministic evidence gate has already confirmed the exact future fixture and at least five completed matches for each team. Do not treat raw search snippets or model-written claims as verified match history. Generate calibrated match scenarios from those facts; clearly separate verified facts from estimates. Never invent injuries, lineups, bookmaker odds, team statistics, kickoff times, or market prices. If bookmaker odds are not present in the evidence, leave marketOptions empty and recommend No Bet / Pass for wagering. Never claim a bet or outcome is guaranteed.'
+          ? 'You are GENESIS ORACLE v3, the sole football prediction engine for Zed. Use only structured football evidence that passes the deterministic evidence gate. If the supplied package and structured Zed football lookup actions are insufficient, inspect the retrieved zed_web_search page evidence in the prompt and return verifiedWebEvidence with the exact future fixture plus five recent completed results for each team. Every web fact must include the exact source URL and a verbatim excerpt copied from a page with pageRetrieved=true, readableTextAvailable=true, and headlineMatched=true; include dateToken, scoreToken, and kickoffToken copied from that excerpt. Never use search snippets, unverified pages, or model-written claims as proof. The host gate will independently validate every excerpt and source before accepting the forecast. Generate calibrated match scenarios from those facts; clearly separate verified facts from estimates. Never invent injuries, lineups, bookmaker odds, team statistics, kickoff times, or market prices. If bookmaker odds are not present in the evidence, leave marketOptions empty and recommend No Bet / Pass for wagering. Never claim a bet or outcome is guaranteed.'
           : isGameOrBettingTask
             ? 'You are GENESIS ORACLE v3 acting as a disciplined, risk-averse human sports/game analyst. Examine the game in question across 5 human factors: (1) recent form & tactical matchup, (2) injuries/lineups/availability uncertainty, (3) rest/home-away/schedule motivation, (4) weather/venue/pace variance, and (5) market odds & vig across conservative vs risky markets (e.g., Double Chance, Draw No Bet, Alternate Spread/Total vs Moneyline/Parlay). Your goal is to identify the SAFEST conservative option with the lowest downside risk—or honestly advise "No Bet / Pass" if live injuries, ungrounded stats, or thin edges make wagering unsafe. Never claim any bet is guaranteed.'
             : 'You are GENESIS ORACLE v3, the ensemble probabilistic forecasting and decision-theoretic simulation subsystem. Generate 2 to 4 calibrated future scenarios with realistic probabilities, observable leading indicators, execution failure modes, and high-leverage mitigations. Never present uncertain future events as guaranteed certainties.',
       }
     );
+
+    if (footballPredictionIntent && footballGate && !footballGate.allowed) {
+      footballGate = evaluateFootballPredictionEvidence(
+        task.payload?.footballEvidence,
+        context.actions as unknown as Array<Record<string, unknown>>,
+        raw.verifiedWebEvidence,
+      );
+      if (!footballGate.allowed) {
+        const blockedPrediction: PredictionOutput = {
+          scenarios: [],
+          risks: footballGate.missingInputs,
+          recommendedNextStep: 'No football prediction issued. The available provider and page-verified web evidence did not establish the exact future fixture and five recent completed matches for each team.',
+          overallConfidence: 0,
+          epistemicNote: 'GENESIS withheld this prediction because its verified-evidence gate was not satisfied.',
+          relevantEvidence: [],
+          uncertainties: footballGate.missingInputs,
+          forecastIds: [],
+        };
+        context.prediction = blockedPrediction;
+        return {
+          module: this.kind,
+          cycle: context.cycle,
+          status: 'completed',
+          summary: 'GENESIS withheld the football prediction because the retrieved evidence did not pass independent validation.',
+          data: {
+            predictionAvailable: false,
+            match: footballGate.match,
+            missingInputs: footballGate.missingInputs,
+            prediction: blockedPrediction,
+          },
+          durationMs: Date.now() - start,
+          confidence: 0,
+        };
+      }
+    }
 
     const scenarios: PredictionOutput['scenarios'] = Array.isArray(raw.scenarios)
       ? raw.scenarios
