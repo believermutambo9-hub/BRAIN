@@ -375,6 +375,7 @@ export function evaluateFootballPredictionEvidence(
   };
   const fixtureKickoff = Date.parse(String(webFixture.kickoffTime || ''));
   const fixtureKickoffToken = typeof webFixture.kickoffToken === 'string' ? webFixture.kickoffToken : '';
+  const fixtureTokenTime = Date.parse(fixtureKickoffToken);
   const webFixtureVerified = Boolean(
     webFixture.homeTeam && webFixture.awayTeam &&
     sameTeam(webFixture.homeTeam, homeTeam) &&
@@ -382,6 +383,9 @@ export function evaluateFootballPredictionEvidence(
     Number.isFinite(fixtureKickoff) &&
     fixtureKickoff > Date.now() &&
     fixtureKickoff < Date.now() + 180 * 24 * 60 * 60 * 1000 &&
+    /\b\d{1,2}:\d{2}\b/.test(fixtureKickoffToken) &&
+    Number.isFinite(fixtureTokenTime) &&
+    Math.abs(fixtureTokenTime - fixtureKickoff) <= 90 * 60 * 1000 &&
     findVerifiedPage(
       webFixture.sourceUrl,
       webFixture.sourceExcerpt,
@@ -401,11 +405,14 @@ export function evaluateFootballPredictionEvidence(
       const homeScore = Number(item.homeScore);
       const awayScore = Number(item.awayScore);
       const dateToken = typeof item.dateToken === 'string' ? item.dateToken : '';
+      const dateTokenTime = Date.parse(dateToken);
       const scoreToken = typeof item.scoreToken === 'string' ? item.scoreToken : '';
       const excerpt = typeof item.sourceExcerpt === 'string' ? item.sourceExcerpt : '';
       const scoreMatch = scoreToken.match(/\b(\d{1,2})\s*[-–:]\s*(\d{1,2})\b/);
       if (
-        !Number.isFinite(date) || date >= now || now - date > 180 * 24 * 60 * 60 * 1000 ||
+        !Number.isFinite(date) || !Number.isFinite(dateTokenTime) ||
+        new Date(date).toISOString().slice(0, 10) !== new Date(dateTokenTime).toISOString().slice(0, 10) ||
+        date >= now || now - date > 180 * 24 * 60 * 60 * 1000 ||
         !home || !away || !sameTeam(home, expectedTeam) && !sameTeam(away, expectedTeam) ||
         !Number.isInteger(homeScore) || !Number.isInteger(awayScore) ||
         homeScore < 0 || awayScore < 0 || homeScore > 30 || awayScore > 30 ||
@@ -484,12 +491,16 @@ export function evaluateFootballPredictionEvidence(
   const missingInputs = Array.isArray(record.missingInputs)
     ? record.missingInputs.filter((value): value is string => typeof value === 'string').slice(0, 12)
     : [];
-  if (!fixtureVerified && !fixtureLookup && !missingInputs.some(value => /future fixture/i.test(value))) {
+  if (!fixtureVerified && !fixtureLookup && !webFixtureVerified && !missingInputs.some(value => /future fixture/i.test(value))) {
     missingInputs.push('No verified future fixture with confirmed teams and kickoff time. No match prediction is issued.');
   }
   if (!historyVerified && (!homeForm || !awayForm) &&
+      (verifiedHomeResults.length < 5 || verifiedAwayResults.length < 5) &&
       !missingInputs.some(value => value.includes('five completed matches'))) {
     missingInputs.push('Insufficient verified recent team history (at least five completed matches per team required). No match prediction is issued.');
+  }
+  if (webFixtureVerified && verifiedHomeResults.length >= 5 && verifiedAwayResults.length >= 5 && webDomains.length < 2) {
+    missingInputs.push('The page-verified web evidence did not include two independent trusted publishers. No match prediction is issued.');
   }
   return {
     allowed: false,
@@ -2265,7 +2276,9 @@ export class PredictionModule implements BrainSubmodule {
     const hasWebResearchActions = context.actions.some(action =>
       action.toolName === 'zed_web_search' &&
       action.status === 'executed' &&
-      Boolean(action.output && typeof action.output === 'object' && Array.isArray((action.output as Record<string, unknown>).results))
+      Boolean(action.output && typeof action.output === 'object' &&
+        Array.isArray((action.output as Record<string, unknown>).results) &&
+        ((action.output as Record<string, unknown>).results as unknown[]).length > 0)
     );
     if (footballPredictionIntent && footballGate && !footballGate.allowed && !hasWebResearchActions) {
       const blockedPrediction: PredictionOutput = {
