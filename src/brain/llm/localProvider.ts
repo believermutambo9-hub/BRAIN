@@ -16,7 +16,6 @@ import type {
   ChatTurnRequest,
   ChatTurnResponse,
   GroundedMapsResponse,
-  GroundedSearchResponse,
   LLMGenerateOptions,
   LLMProvider,
   ProviderBackendKind,
@@ -604,10 +603,6 @@ export class HybridLLMProvider implements LLMProvider {
       }
     }
     return undefined;
-  }
-
-  async searchGround(query: string, model?: BrainModel): Promise<GroundedSearchResponse> {
-    return this.gemini.searchGround(query, model);
   }
 
   async mapsGround(
