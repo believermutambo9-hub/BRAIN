@@ -1579,7 +1579,6 @@ export interface BrainTaskInput {
   role?: UserRole;
   maxRefinementCycles?: number;
   minConfidence?: number;
-  groundWithSearch?: boolean;
   groundWithMaps?: boolean;
   userLocation?: { latitude: number; longitude: number };
   verifyIndependently?: boolean;
@@ -2721,7 +2720,6 @@ export async function generateImageApi(input: {
   imageMimeType?: string;
   aspectRatio?: ImageAspectRatio;
   imageSize?: ImageResolutionSize;
-  useSearchGrounding?: boolean;
 }): Promise<ImageGenerationResult> {
   const res = await fetch('/api/brain/image/generate', {
     method: 'POST',
