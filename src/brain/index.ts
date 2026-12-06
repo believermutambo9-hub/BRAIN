@@ -255,7 +255,6 @@ export type {
   ForensicTimelineEntry,
   GameTheoryAnalysis,
   GroundedMapsResponse,
-  GroundedSearchResponse,
   GroundingSource,
   HistoricalAccuracyTrend,
   HumanPrivacySettings,
