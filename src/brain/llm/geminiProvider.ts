@@ -5,7 +5,6 @@ import type {
   ChatTurnRequest,
   ChatTurnResponse,
   GroundedMapsResponse,
-  GroundedSearchResponse,
   GroundingSource,
   ImageAspectRatio,
   ImageGenerationResult,
@@ -219,42 +218,6 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
-  async searchGround(query: string, model?: BrainModel): Promise<GroundedSearchResponse> {
-    const selectedModel = model ?? this.defaultModel;
-    const response = await this.withRetry(() =>
-      this.getClient().models.generateContent({
-        model: selectedModel,
-        contents: `Research current verified facts relevant to: ${query}`,
-        config: {
-          tools: [{ googleSearch: {} }],
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-        },
-      })
-    );
-
-    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-    const sources: GroundingSource[] = [];
-    const nowIso = new Date().toISOString();
-    for (const chunk of chunks) {
-      const web = chunk?.web;
-      if (web?.uri) {
-        sources.push({
-          title: web.title || web.uri,
-          uri: web.uri,
-          retrievedAt: nowIso,
-          reliabilityNote: 'Live Google Search grounding citation',
-        });
-      }
-    }
-
-    return {
-      summary: response.text?.trim() ?? '',
-      sources,
-    };
-  }
-
   async mapsGround(
     query: string,
     userLocation?: { latitude: number; longitude: number },
@@ -374,7 +337,6 @@ export class GeminiProvider implements LLMProvider {
     imageMimeType?: string;
     aspectRatio?: ImageAspectRatio;
     imageSize?: ImageResolutionSize;
-    useSearchGrounding?: boolean;
   }): Promise<ImageGenerationResult> {
     const model = 'gemini-nano-banana-2.1';
     const aspectRatio: ImageAspectRatio = input.aspectRatio ?? '1:1';
@@ -401,20 +363,6 @@ export class GeminiProvider implements LLMProvider {
             aspectRatio,
             imageSize,
           },
-          ...(input.useSearchGrounding
-            ? {
-                tools: [
-                  {
-                    googleSearch: {
-                      searchTypes: {
-                        webSearch: {},
-                        imageSearch: {},
-                      },
-                    },
-                  },
-                ],
-              }
-            : {}),
         },
       })
     );
@@ -440,19 +388,7 @@ export class GeminiProvider implements LLMProvider {
       );
     }
 
-    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-    const nowIso = new Date().toISOString();
     const sources: GroundingSource[] = [];
-    for (const chunk of chunks) {
-      if (chunk?.web?.uri) {
-        sources.push({
-          title: chunk.web.title || chunk.web.uri,
-          uri: chunk.web.uri,
-          retrievedAt: nowIso,
-          reliabilityNote: 'Image Studio Google Search grounding',
-        });
-      }
-    }
 
     return {
       imageBase64,
