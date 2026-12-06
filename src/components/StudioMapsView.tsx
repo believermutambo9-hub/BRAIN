@@ -20,7 +20,6 @@ import {
   MapPin,
   MessageSquare,
   Mic,
-  Search,
   Send,
   Square,
   Trash2,
@@ -618,8 +617,7 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
             Multimodal, Maps &amp; Grounding Studio
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 max-w-2xl">
-            Live multi-turn Gemini chat, interactive Google Maps Platform exploration with Search &amp;
-            Maps grounding, voice transcription, and image/video synthesis connected to GENESIS BRAIN.
+            Live multi-turn Gemini chat, interactive Google Maps exploration, voice transcription, and image/video synthesis connected to GENESIS BRAIN.
           </p>
         </div>
         {!hasApiKeyConfigured && (
