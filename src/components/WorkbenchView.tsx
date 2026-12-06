@@ -50,7 +50,6 @@ interface TaskPreset {
   payload: string;
   mode: ThinkingMode;
   cycles: number;
-  groundWithSearch: boolean;
 }
 
 const ALL_PERMISSION_SCOPES = [
@@ -85,7 +84,6 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'xhigh',
     cycles: 2,
-    groundWithSearch: false,
   },
   {
     label: 'External Boundary Audit',
@@ -102,12 +100,11 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'xhigh',
     cycles: 2,
-    groundWithSearch: false,
   },
   {
-    label: 'Live Web Research',
+    label: 'Evidence Synthesis',
     intent:
-      'Research the latest WebGPU browser support milestones and summarize actionable architectural trade-offs for building a cross-platform 3D CAD viewer.',
+      'Compare the supplied WebGPU browser-support notes and summarize architectural trade-offs for a cross-platform 3D CAD viewer.',
     payload: JSON.stringify(
       {
         targetPlatforms: ['Desktop Chrome', 'Safari macOS', 'iOS Safari'],
@@ -117,7 +114,6 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'high',
     cycles: 1,
-    groundWithSearch: true,
   },
   {
     label: 'Creative & Spec Synthesis',
@@ -133,7 +129,6 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'balanced',
     cycles: 1,
-    groundWithSearch: false,
   },
   {
     label: 'Cyber Defense & SAST Audit',
@@ -150,7 +145,6 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'high',
     cycles: 1,
-    groundWithSearch: false,
   },
   {
     label: 'Human Nuance & Cyber Incident Brief',
@@ -173,7 +167,6 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'high',
     cycles: 1,
-    groundWithSearch: false,
   },
   {
     label: 'Account Recovery & Compromise Playbook',
@@ -190,7 +183,6 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'high',
     cycles: 1,
-    groundWithSearch: false,
   },
   {
     label: 'Game & Safest Bet Analysis',
@@ -245,7 +237,6 @@ const TASK_PRESETS: TaskPreset[] = [
     ),
     mode: 'high',
     cycles: 1,
-    groundWithSearch: true,
   },
 ];
 
@@ -380,7 +371,6 @@ export function WorkbenchView({
     setPayloadText(preset.payload);
     setMode(preset.mode);
     setMaxRefinementCycles(preset.cycles);
-    setGroundWithSearch(preset.groundWithSearch);
     setPayloadError(null);
   };
 
@@ -604,16 +594,6 @@ export function WorkbenchView({
             </div>
 
             <div className="space-y-2">
-              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={groundWithSearch}
-                  onChange={(e) => setGroundWithSearch(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Enable live Google Search research grounding</span>
-              </label>
-
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
                   <input
