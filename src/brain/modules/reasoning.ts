@@ -888,7 +888,7 @@ export class ReasoningModule implements BrainSubmodule {
         ? [
             'FOOTBALL PREDICTION RESEARCH PREFLIGHT:',
             'Before the Prediction module runs, use the registered read-only zed_football_lookup tool to fill structured evidence gaps.',
-            'Make separate calls for the requested home team recent form, the requested away team recent form, and the next scheduled fixture for the requested matchup (or for each named team if necessary).',
+            'Make separate calls for a team-information/form-summary query for the requested home team, a team-information/form-summary query for the away team, and an upcoming-fixture query for the requested matchup (or for each named team if necessary). Use the phrase 'team information' for form lookups so the host returns structured form counts.',
             'Use query wording that asks for recent form/results or upcoming fixtures; never ask the lookup tool to predict.',
             'Use zed_web_search only to corroborate fixture/news claims or explain gaps; search snippets alone do not count as five completed matches.',
             'Do not calculate or state any match probabilities here. The Prediction module alone owns the forecast and will independently enforce the evidence gate.',
