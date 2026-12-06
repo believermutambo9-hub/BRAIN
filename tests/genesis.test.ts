@@ -3335,8 +3335,6 @@ test('Zed host tools expose only bounded read-only capabilities to GENESIS', () 
   const tools = createZedHostTools();
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
-    'zed_web_search',
-    'zed_news_search',
     'zed_football_lookup',
     'zed_live_data_lookup',
     'zed_memory_search',
@@ -3344,8 +3342,8 @@ test('Zed host tools expose only bounded read-only capabilities to GENESIS', () 
   ]);
   assert.equal(tools.every((tool) => !tool.requiresApproval), true);
   assert.equal(tools.find((tool) => tool.name === 'zed_memory_search')?.requiredPermissions?.length, 0);
-  assert.equal(tools.find((tool) => tool.name === 'zed_web_search')?.requiredPermissions?.includes('network:search'), true);
   assert.equal(tools.find((tool) => tool.name === 'zed_provider_status')?.parameters.query, undefined);
+  assert.equal(names.some((name) => name === 'zed_web_search' || name === 'zed_news_search'), false);
 });
 
 
@@ -3445,137 +3443,19 @@ test('GENESIS accepts verified structured football lookups when the primary evid
 });
 
 
-test('GENESIS accepts web-only football evidence only when every fact matches verified publisher-page excerpts', () => {
-  const fixtureUrl = 'https://www.premierleague.com/match/123';
-  const homeUrl = 'https://www.espn.com/soccer/team/results/_/id/359';
-  const awayUrl = 'https://www.bbc.co.uk/sport/football/chelsea/results';
-  const fixtureExcerpt = 'Arsenal host Chelsea on 10 December 2026, 20:00 GMT in the Premier League.';
-  const homeLines = [
-    'Arsenal 2-1 Tottenham — 1 December 2026',
-    'Arsenal 1-0 West Ham — 28 November 2026',
-    'Liverpool 2-2 Arsenal — 24 November 2026',
-    'Arsenal 0-1 Manchester City — 20 November 2026',
-    'Brighton 1-2 Arsenal — 16 November 2026',
-  ];
-  const awayLines = [
-    'Everton 0-2 Chelsea — 2 December 2026',
-    'Chelsea 3-1 Burnley — 29 November 2026',
-    'Newcastle 1-1 Chelsea — 25 November 2026',
-    'Chelsea 2-0 Fulham — 21 November 2026',
-    'Aston Villa 2-1 Chelsea — 17 November 2026',
-  ];
-  const actions = [{
-    toolName: 'zed_web_search',
-    status: 'executed',
-    output: {
-      results: [
-        { url: fixtureUrl, title: 'Arsenal v Chelsea fixture', source: 'premierleague.com', verification: { pageRetrieved: true, readableTextAvailable: true, headlineMatched: true, articleText: fixtureExcerpt } },
-        { url: homeUrl, title: 'Arsenal recent results', source: 'espn.com', verification: { pageRetrieved: true, readableTextAvailable: true, headlineMatched: true, articleText: homeLines.join('\n') } },
-        { url: awayUrl, title: 'Chelsea recent results', source: 'bbc.co.uk', verification: { pageRetrieved: true, readableTextAvailable: true, headlineMatched: true, articleText: awayLines.join('\n') } },
-      ],
-    },
-  }];
-  const homeResults = homeLines.map((line, index) => {
-    const parsed = line.match(/^(.*?) (\d+)-(\d+) (.*?) — (.*)$/);
-    assert.ok(parsed);
-    return {
-      date: ['2026-12-01', '2026-11-28', '2026-11-24', '2026-11-20', '2026-11-16'][index],
-      dateToken: parsed[5],
-      homeTeam: parsed[1],
-      awayTeam: parsed[4],
-      homeScore: Number(parsed[2]),
-      awayScore: Number(parsed[3]),
-      scoreToken: parsed[2] + '-' + parsed[3],
-      sourceUrl: homeUrl,
-      sourceExcerpt: line,
-    };
-  });
-  const awayResults = awayLines.map((line, index) => {
-    const parsed = line.match(/^(.*?) (\d+)-(\d+) (.*?) — (.*)$/);
-    assert.ok(parsed);
-    return {
-      date: ['2026-12-02', '2026-11-29', '2026-11-25', '2026-11-21', '2026-11-17'][index],
-      dateToken: parsed[5],
-      homeTeam: parsed[1],
-      awayTeam: parsed[4],
-      homeScore: Number(parsed[2]),
-      awayScore: Number(parsed[3]),
-      scoreToken: parsed[2] + '-' + parsed[3],
-      sourceUrl: awayUrl,
-      sourceExcerpt: line,
-    };
-  });
-  const result = evaluateFootballPredictionEvidence({
-    predictionAvailable: false,
-    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
-    evidence: null,
-    missingInputs: ['Structured provider evidence unavailable.'],
-  }, actions, {
-    fixture: {
-      homeTeam: 'Arsenal',
-      awayTeam: 'Chelsea',
-      kickoffTime: '2026-12-10T20:00:00Z',
-      kickoffToken: '10 December 2026, 20:00 GMT',
-      competition: 'Premier League',
-      sourceUrl: fixtureUrl,
-      sourceExcerpt: fixtureExcerpt,
-    },
-    homeResults,
-    awayResults,
-  });
-
-  assert.equal(result.allowed, true);
-  assert.equal(result.researchAssisted, true);
-  assert.equal(result.marketOddsAvailable, false);
-  assert.equal((result.evidence?.teamSamples as Record<string, number>).home, 5);
-  assert.equal((result.evidence?.teamSamples as Record<string, number>).away, 5);
-  assert.equal((result.evidence?.sources as string[]).length, 3);
-});
-
-test('GENESIS rejects football web evidence when publisher pages were not verified', () => {
-  const result = evaluateFootballPredictionEvidence({
-    predictionAvailable: false,
-    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
-    evidence: null,
-    missingInputs: [],
-  }, [{
-    toolName: 'zed_web_search',
-    status: 'executed',
-    output: {
-      results: [{
-        url: 'https://www.premierleague.com/match/123',
-        title: 'Arsenal v Chelsea fixture',
-        verification: { pageRetrieved: false, readableTextAvailable: false, headlineMatched: false, articleText: 'Arsenal host Chelsea 10 December 2026.' },
-      }],
-    },
-  }], {
-    fixture: {
-      homeTeam: 'Arsenal',
-      awayTeam: 'Chelsea',
-      kickoffTime: '2026-12-10T20:00:00Z',
-      kickoffToken: '10 December 2026, 20:00 GMT',
-      sourceUrl: 'https://www.premierleague.com/match/123',
-      sourceExcerpt: 'Arsenal host Chelsea 10 December 2026.',
-    },
-    homeResults: [],
-    awayResults: [],
-  });
-  assert.equal(result.allowed, false);
-  assert.equal(result.researchAssisted, false);
-});
-
-test('GENESIS does not treat raw web search results or unsuccessful lookups as verified football history', () => {
+test('GENESIS rejects failed football lookups when structured evidence is insufficient', () => {
   const result = evaluateFootballPredictionEvidence({
     predictionAvailable: false,
     match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
     evidence: null,
     missingInputs: [],
   }, [
-    { toolName: 'zed_web_search', status: 'executed', output: { results: [{ title: 'Arsenal last five results' }] } },
     { toolName: 'zed_football_lookup', status: 'failed', output: { evidence: { team: 'Arsenal', form: { played: 10, form: ['W','W','W','W','W'] } } } },
   ]);
   assert.equal(result.allowed, false);
   assert.equal(result.researchAssisted, false);
+  assert.ok(result.missingInputs.some((item) => item.includes('verified future fixture')));
+  assert.ok(result.missingInputs.some((item) => item.includes('five completed matches')));
 });
 
 
