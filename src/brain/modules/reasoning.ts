@@ -884,6 +884,17 @@ export class ReasoningModule implements BrainSubmodule {
             .map((e) => `- (${e.domain}) ${e.rule}`)
             .join('\n')}`
         : '',
+      task.payload?.predictionIntent === true
+        ? [
+            'FOOTBALL PREDICTION RESEARCH PREFLIGHT:',
+            'Before the Prediction module runs, use the registered read-only zed_football_lookup tool to fill structured evidence gaps.',
+            'Make separate calls for the requested home team recent form, the requested away team recent form, and the next scheduled fixture for the requested matchup (or for each named team if necessary).',
+            'Use query wording that asks for recent form/results or upcoming fixtures; never ask the lookup tool to predict.',
+            'Use zed_web_search only to corroborate fixture/news claims or explain gaps; search snippets alone do not count as five completed matches.',
+            'Do not calculate or state any match probabilities here. The Prediction module alone owns the forecast and will independently enforce the evidence gate.',
+            'If the lookup tools cannot verify a future fixture and at least five completed matches for each team, leave the prediction blocked.'
+          ].join('\\n')
+        : '',
       priorCritiques,
       availableTools.length > 0
         ? `Registered Action Tools:\n${availableTools
