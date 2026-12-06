@@ -3398,6 +3398,67 @@ test('GENESIS football prediction gate requires a verified future fixture and fi
 });
 
 
+test('GENESIS accepts verified structured football lookups when the primary evidence package is incomplete', () => {
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const form = { played: 5, form: ['W', 'D', 'W', 'L', 'W'] };
+  const actions = [
+    {
+      toolName: 'zed_football_lookup',
+      status: 'executed',
+      output: { evidence: { team: 'Arsenal', form, source: 'ESPN public scoreboard' } },
+    },
+    {
+      toolName: 'zed_football_lookup',
+      status: 'executed',
+      output: { evidence: { team: 'Chelsea', form: { ...form, form: ['D', 'W', 'L', 'W', 'D'] }, source: 'ESPN public scoreboard' } },
+    },
+    {
+      toolName: 'zed_football_lookup',
+      status: 'executed',
+      output: {
+        evidence: {
+          kind: 'upcoming_fixture',
+          fixture: {
+            id: 'espn:fixture-123',
+            kickoffTime: future,
+            homeTeam: 'Arsenal',
+            awayTeam: 'Chelsea',
+            competition: 'Premier League',
+            source: 'ESPN public fixtures',
+          },
+        },
+      },
+    },
+  ];
+  const result = evaluateFootballPredictionEvidence({
+    predictionAvailable: false,
+    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
+    evidence: null,
+    missingInputs: ['Structured provider history is incomplete.'],
+  }, actions);
+
+  assert.equal(result.allowed, true);
+  assert.equal(result.researchAssisted, true);
+  assert.equal(result.marketOddsAvailable, false);
+  assert.equal(result.evidence?.teamSamples && (result.evidence.teamSamples as Record<string, number>).home, 5);
+  assert.equal((result.evidence?.fixture as Record<string, unknown>).id, 'espn:fixture-123');
+});
+
+test('GENESIS does not treat raw web search results or unsuccessful lookups as verified football history', () => {
+  const result = evaluateFootballPredictionEvidence({
+    predictionAvailable: false,
+    match: { homeTeam: 'Arsenal', awayTeam: 'Chelsea' },
+    evidence: null,
+    missingInputs: [],
+  }, [
+    { toolName: 'zed_web_search', status: 'executed', output: { results: [{ title: 'Arsenal last five results' }] } },
+    { toolName: 'zed_football_lookup', status: 'failed', output: { evidence: { team: 'Arsenal', form: { played: 10, form: ['W','W','W','W','W'] } } } },
+  ]);
+  assert.equal(result.allowed, false);
+  assert.equal(result.researchAssisted, false);
+});
+
+
 test('Zed host tools execute through the authenticated per-user host bridge', async () => {
   const previousToken = process.env.ZED_BRAIN_INTERNAL_TOKEN;
   const previousHost = process.env.ZED_HOST_URL;
