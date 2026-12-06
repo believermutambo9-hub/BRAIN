@@ -3071,7 +3071,7 @@ test('25. Brain Upgrades: domain-adaptive re-routing, refinement convergence tra
   assert.equal(ungroundedRun.verification.passed, false);
   assert.ok(
     ungroundedRun.verification.hallucinationRisks.some((r) =>
-      r.includes('returned 0 external citations')
+      r.includes('No Google Maps place citations were supplied')
     ),
     'Expected ungrounded live-claim hallucination risk'
   );
