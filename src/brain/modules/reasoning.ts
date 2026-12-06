@@ -890,7 +890,10 @@ export class ReasoningModule implements BrainSubmodule {
             'Before the Prediction module runs, use the registered read-only zed_football_lookup tool to fill structured evidence gaps.',
             'Make separate calls for a team-information/form-summary query for the requested home team, a team-information/form-summary query for the away team, and an upcoming-fixture query for the requested matchup (or for each named team if necessary). Use the words "team information" for form lookups so the host returns structured form counts.',
             'Use query wording that asks for recent form/results or upcoming fixtures; never ask the lookup tool to predict.',
-            'Use zed_web_search only to corroborate fixture/news claims or explain gaps; search snippets alone do not count as five completed matches.',
+            'If the supplied footballEvidence has predictionAvailable !== true, also make separate zed_web_search calls for the exact upcoming fixture/kickoff, the home team last five completed match results with dates and scores, and the away team last five completed match results with dates and scores.',
+            'Prefer official league/team pages and established sports publishers. Search snippets are leads only; only pageRetrieved=true, readableTextAvailable=true, headlineMatched=true articleText can support the web evidence route.',
+            'The Prediction module will inspect the returned page text and must validate verbatim excerpts, dates, scores, fixture teams and kickoff before it can forecast. If the structured lookup or retrieved pages cannot establish all required facts, it must withhold.',
+            'If footballEvidence.predictionAvailable is already true, do not make extra football lookup or web-search calls unless needed to resolve a source conflict.',
             'Do not calculate or state any match probabilities here. The Prediction module alone owns the forecast and will independently enforce the evidence gate.',
             'If the lookup tools cannot verify a future fixture and at least five completed matches for each team, leave the prediction blocked.'
           ].join('\n')
