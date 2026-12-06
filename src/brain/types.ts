@@ -810,6 +810,8 @@ export interface PredictionOutput {
   agentSimulation?: AgentSimulationSummary;
   driftReport?: ForecastDriftReport;
   matchupSafetyAnalysis?: MatchupSafetyAnalysis;
+  /** Structured, host-verified fixture and team-form evidence used for this football forecast. */
+  footballEvidence?: Record<string, unknown>;
   forecastIds?: string[];
 }
 
