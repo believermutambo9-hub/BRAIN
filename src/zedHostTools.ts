@@ -57,20 +57,6 @@ function hostTool(
 export function createZedHostTools(): ActionToolDefinition[] {
   return [
     hostTool(
-      'zed_web_search',
-      'Search the live web through Zed\'s configured search providers when current facts, source links, or verification are needed. Returns real dated results and provider status.',
-      'research',
-      ['web', 'search', 'research', 'sources', 'current'],
-      { query: { type: 'string', description: 'Specific web search query.', required: true } },
-    ),
-    hostTool(
-      'zed_news_search',
-      'Search current news through Zed\'s configured search providers. Use for recent developments and report the actual publication dates returned.',
-      'research',
-      ['news', 'search', 'current', 'publisher'],
-      { query: { type: 'string', description: 'News topic or named subject.', required: true } },
-    ),
-    hostTool(
       'zed_football_lookup',
       'Retrieve football fixtures, results, team or league evidence through Zed\'s existing football services only. Never invent fixtures, scores, or statistics.',
       'external',
@@ -94,9 +80,9 @@ export function createZedHostTools(): ActionToolDefinition[] {
     ),
     hostTool(
       'zed_provider_status',
-      'Check which Zed web-search and football data providers are configured and their current safety budgets. This does not reveal credentials.',
+      'Check which Zed football data providers are configured. This does not reveal credentials.',
       'external',
-      ['providers', 'status', 'health', 'football', 'search'],
+      ['providers', 'status', 'health', 'football'],
       {},
       [],
     ),
