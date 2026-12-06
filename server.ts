@@ -443,14 +443,6 @@ function parseBrainTask(body: unknown): { ok: true; task: BrainTask } | { ok: fa
     minConfidence = record.minConfidence;
   }
 
-  let groundWithSearch: boolean | undefined;
-  if (record.groundWithSearch !== undefined) {
-    if (typeof record.groundWithSearch !== 'boolean') {
-      return { ok: false, error: 'Field "groundWithSearch" must be a boolean.' };
-    }
-    groundWithSearch = record.groundWithSearch;
-  }
-
   let groundWithMaps: boolean | undefined;
   if (record.groundWithMaps !== undefined) {
     if (typeof record.groundWithMaps !== 'boolean') {
