@@ -339,6 +339,7 @@ export class GeminiProvider implements LLMProvider {
     imageSize?: ImageResolutionSize;
   }): Promise<ImageGenerationResult> {
     const model = 'gemini-nano-banana-2.1';
+    const nowIso = new Date().toISOString();
     const aspectRatio: ImageAspectRatio = input.aspectRatio ?? '1:1';
     const imageSize: ImageResolutionSize = input.imageSize ?? '1K';
 
