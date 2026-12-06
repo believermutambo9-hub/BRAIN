@@ -1292,16 +1292,6 @@ export function StudioMapsView({ hasApiKeyConfigured, onSendToWorkbench }: Studi
                 )}
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={imageSearchGrounding}
-                  onChange={(e) => setImageSearchGrounding(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                />
-                <span>Enable Web + Image Search Grounding</span>
-              </label>
-
               <button
                 type="submit"
                 disabled={imageLoading || !imagePrompt.trim()}
