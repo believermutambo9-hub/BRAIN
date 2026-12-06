@@ -2787,28 +2787,12 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
   const baseMock = createMockLlm();
   let capturedMapsQuery: string | undefined;
   let capturedUserLocation: { latitude: number; longitude: number } | undefined;
-  let capturedSearchQuery: string | undefined;
 
   const studioMockLlm: LLMProvider = {
     name: 'mock-studio-llm',
     generateText: (prompt, options) => baseMock.generateText(prompt, options),
     generateJson: (prompt, schema, options) => baseMock.generateJson(prompt, schema, options),
     embed: (text) => baseMock.embed!(text),
-    async searchGround(query, model) {
-      baseMock.calls.push({ method: 'searchGround', model });
-      capturedSearchQuery = query;
-      return {
-        summary: 'Verified web source confirms Ferry Building hours.',
-        sources: [
-          {
-            title: 'SF Port Directory',
-            uri: 'https://sfport.com/ferry-building',
-            retrievedAt: '2026-12-01T00:00:00.000Z',
-            reliabilityNote: 'Google Search Grounding',
-          },
-        ],
-      };
-    },
     async mapsGround(query, userLocation, model) {
       baseMock.calls.push({ method: 'mapsGround', model });
       capturedMapsQuery = query;
@@ -2879,30 +2863,27 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
     },
   };
 
-  // 3. Dispatch task with groundWithMaps + groundWithSearch + userLocation
+  // 3. Dispatch task with Google Maps grounding + userLocation
   const genesis = createGenesisHostIntegration({ llm: studioMockLlm });
   const dispatchResult = await genesis.processTask({
     intent: 'Find top coffee shops near San Francisco Ferry Building and verify open hours',
     groundWithMaps: true,
-    groundWithSearch: true,
     userLocation: { latitude: 37.7955, longitude: -122.3937 },
     targetModules: ['intelligence', 'research', 'reasoning', 'verification'],
     permissionsGranted: ['network:search', 'sandbox:exec', 'code:generate', 'automation:execute'],
   });
 
-  assert.equal(capturedSearchQuery, 'Find top coffee shops near San Francisco Ferry Building and verify open hours');
   assert.equal(capturedMapsQuery, 'Find top coffee shops near San Francisco Ferry Building and verify open hours');
   assert.deepEqual(capturedUserLocation, { latitude: 37.7955, longitude: -122.3937 });
 
-  // Both searchGround and mapsGround ran separately and merged citations cleanly
+  // Maps grounding supplies place evidence without any web-search connection.
   const uris = dispatchResult.groundingSources.map((s) => s.uri);
-  assert.ok(uris.includes('https://sfport.com/ferry-building'));
   assert.ok(uris.includes('https://maps.google.com/?cid=12345'));
+  assert.equal(uris.includes('https://sfport.com/ferry-building'), false);
 
-  // Research citations reflect grounded web/maps provenance
   const citationUris = (dispatchResult.researchDetails?.citations ?? []).map((c) => c.uri);
   assert.ok(citationUris.includes('https://maps.google.com/?cid=12345'));
-  assert.ok(citationUris.includes('https://sfport.com/ferry-building'));
+  assert.equal(citationUris.includes('https://sfport.com/ferry-building'), false);
 
   // Sanitization caught the injected instruction embedded in maps summary
   assert.ok(
@@ -2912,9 +2893,6 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
   );
 
   // 4. GenesisHostAdapter Studio delegations & audit trail
-  const searchOut = await genesis.searchGround('SF Ferry Building hours');
-  assert.equal(searchOut.sources[0]?.uri, 'https://sfport.com/ferry-building');
-
   const mapsOut = await genesis.mapsGround('coffee near me', { latitude: 37.7955, longitude: -122.3937 });
   assert.equal(mapsOut.places[0]?.title, 'Blue Bottle Coffee - Ferry Building');
 
@@ -2956,7 +2934,6 @@ test('23. Studio & Maps Grounding capabilities register, ground BrainController 
 
   const auditEvents = genesis.listAuditLogs(20).map((entry) => entry.event);
   for (const expectedEvent of [
-    'studio:search_ground',
     'studio:maps_ground',
     'studio:audio_transcribe',
     'studio:image_generate',
@@ -3068,9 +3045,6 @@ test('25. Brain Upgrades: domain-adaptive re-routing, refinement convergence tra
     name: 'ungrounded-live-mock',
     generateText: baseMock.generateText.bind(baseMock),
     embed: baseMock.embed?.bind(baseMock),
-    async searchGround() {
-      return { summary: '', sources: [] };
-    },
     async generateJson<T extends Record<string, unknown>>(
       prompt: string,
       schema: Record<string, unknown>,
@@ -3091,7 +3065,6 @@ test('25. Brain Upgrades: domain-adaptive re-routing, refinement convergence tra
   const ungroundedGenesis = createGenesisHostIntegration({ llm: ungroundedMock });
   const ungroundedRun = await ungroundedGenesis.processTask({
     intent: 'Check live open status for Ferry Building espresso bar',
-    groundWithSearch: true,
     permissionsGranted: ['network:search', 'sandbox:exec', 'automation:execute'],
     targetModules: ['intelligence', 'reasoning', 'verification'],
   });
