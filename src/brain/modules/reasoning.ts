@@ -893,7 +893,7 @@ export class ReasoningModule implements BrainSubmodule {
             'Use zed_web_search only to corroborate fixture/news claims or explain gaps; search snippets alone do not count as five completed matches.',
             'Do not calculate or state any match probabilities here. The Prediction module alone owns the forecast and will independently enforce the evidence gate.',
             'If the lookup tools cannot verify a future fixture and at least five completed matches for each team, leave the prediction blocked.'
-          ].join('\\n')
+          ].join('\n')
         : '',
       priorCritiques,
       availableTools.length > 0
