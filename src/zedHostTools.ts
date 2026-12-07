@@ -58,17 +58,24 @@ export function createZedHostTools(): ActionToolDefinition[] {
   return [
     hostTool(
       'zed_web_search',
-      'Search the live web through Zed\'s configured search providers when current facts, source links, or verification are needed. Returns real dated results and provider status.',
+      'Search the live web for any non-football topic including current events, coding, documentation, science, finance, technology and product comparisons. For breaking or latest news, set topic to news and time_range to day or week. Use only for non-football topics.',
       'research',
       ['web', 'search', 'research', 'sources', 'current'],
-      { query: { type: 'string', description: 'Specific web search query.', required: true } },
+      {
+        query: { type: 'string', description: 'Clear, unbiased web search query.', required: true },
+        topic: { type: 'string', description: 'Topic filter: general, news, or finance.', required: false },
+        time_range: { type: 'string', description: 'Recency filter: day, week, month, or year.', required: false },
+      },
     ),
     hostTool(
       'zed_news_search',
-      'Search current news through Zed\'s configured search providers. Use for recent developments and report the actual publication dates returned.',
+      'Search current news through Zed\'s configured search providers. Use for breaking, latest, or today news and provide actual publication dates returned.',
       'research',
       ['news', 'search', 'current', 'publisher'],
-      { query: { type: 'string', description: 'News topic or named subject.', required: true } },
+      {
+        query: { type: 'string', description: 'News topic or named subject.', required: true },
+        time_range: { type: 'string', description: 'Recency filter: day or week.', required: false },
+      },
     ),
     hostTool(
       'zed_football_lookup',
