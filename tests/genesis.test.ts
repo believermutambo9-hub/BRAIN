@@ -3354,6 +3354,9 @@ test('Zed host tools expose only bounded read-only capabilities to GENESIS', () 
   assert.deepEqual(names, [
     'zed_web_search',
     'zed_news_search',
+    'zed_football_intel_search',
+    'zed_football_match_data',
+    'zed_accumulator_evidence',
     'zed_football_lookup',
     'zed_live_data_lookup',
     'zed_memory_search',
@@ -3436,7 +3439,23 @@ test('Zed host tools execute through the authenticated per-user host bridge', as
   try {
     const tools = createZedHostTools();
     for (const tool of tools) {
-      const args = tool.name === 'zed_provider_status' ? {} : { query: 'test lookup' };
+      const argsByTool: Record<string, Record<string, unknown>> = {
+        zed_provider_status: {},
+        zed_football_match_data: { home_team: 'Arsenal', away_team: 'Chelsea' },
+        zed_accumulator_evidence: {
+          matches: [
+            { home_team: 'Arsenal', away_team: 'Chelsea' },
+            { home_team: 'Liverpool', away_team: 'Everton' },
+          ],
+        },
+        zed_football_intel_search: { query: 'Arsenal Chelsea xG odds injuries', focus: 'stats', deep_search: true },
+        zed_web_search: { query: 'test lookup' },
+        zed_news_search: { query: 'test news', time_range: 'day' },
+        zed_football_lookup: { query: 'test lookup' },
+        zed_live_data_lookup: { query: 'test lookup' },
+        zed_memory_search: { query: 'test lookup' },
+      };
+      const args = argsByTool[tool.name] ?? {};
       const result = await tool.execute(args, {
         intent: 'Test the Zed host bridge',
         role: 'operator',
@@ -3446,7 +3465,7 @@ test('Zed host tools execute through the authenticated per-user host bridge', as
       assert.equal(result.toolName, tool.name);
     }
 
-    assert.equal(requests.length, 6);
+    assert.equal(requests.length, 9);
     for (const request of requests) {
       assert.equal(new URL(request.url).origin, 'http://127.0.0.1:10000');
       assert.equal(request.init?.method, 'POST');
