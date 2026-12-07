@@ -57,6 +57,17 @@ function hostTool(
 export function createZedHostTools(): ActionToolDefinition[] {
   return [
     hostTool(
+      'zed_web_search',
+      'Search the live web for general research, coding, documentation, science, finance, technology, product comparisons, current events and news. For breaking or latest news, use topic "news" and time_range "day" or "week". Use only for non-football topics; use football tools for soccer match intelligence.',
+      'research',
+      ['web', 'search', 'news', 'research', 'current-information'],
+      {
+        query: { type: 'string', description: 'Clear, unbiased web search query.', required: true },
+        topic: { type: 'string', description: 'Topic filter: general, news, or finance.', required: false },
+        time_range: { type: 'string', description: 'Recency filter: day, week, month, or year.', required: false },
+      },
+    ),
+    hostTool(
       'zed_football_lookup',
       'Retrieve football fixtures, results, team or league evidence through Zed\'s existing football services only. Never invent fixtures, scores, or statistics.',
       'external',
