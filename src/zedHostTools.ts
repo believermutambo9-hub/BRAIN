@@ -78,6 +78,39 @@ export function createZedHostTools(): ActionToolDefinition[] {
       },
     ),
     hostTool(
+      'zed_football_intel_search',
+      'Search specialized football sources for xG, corners, cards, odds markets, injuries, suspensions, lineups and tactics. Use only for football. This returns search evidence, not a guaranteed prediction.',
+      'research',
+      ['football', 'soccer', 'stats', 'odds', 'injuries', 'lineups'],
+      {
+        query: { type: 'string', description: 'Focused football research query.', required: true },
+        focus: { type: 'string', description: 'stats, odds_markets, injuries, lineups, tactics, odds_xg, or live_scores.', required: false },
+        deep_search: { type: 'boolean', description: 'Enable deeper multi-source research.', required: false },
+      },
+    ),
+    hostTool(
+      'zed_football_match_data',
+      'Retrieve Zed-verified structured evidence for one football fixture, including future fixture verification, recent completed-match samples, form, H2H, team news and available odds. Never invent missing data.',
+      'external',
+      ['football', 'match-data', 'fixtures', 'form', 'injuries', 'odds'],
+      {
+        home_team: { type: 'string', description: 'Home team name.', required: true },
+        away_team: { type: 'string', description: 'Away team name.', required: true },
+        league: { type: 'string', description: 'Optional competition name.', required: false },
+        date: { type: 'string', description: 'Optional target date in YYYY-MM-DD format or live.', required: false },
+      },
+    ),
+    hostTool(
+      'zed_accumulator_evidence',
+      'Gather Zed-verified structured evidence in parallel for 2 to 4 football fixtures. Returns evidence and missing-data warnings per leg; it does not guarantee a winning accumulator.',
+      'external',
+      ['football', 'accumulator', 'multi-match', 'evidence'],
+      {
+        matches: { type: 'array', description: 'Two to four objects containing home_team, away_team and optional league.', required: true },
+        risk_profile: { type: 'string', description: 'Target profile: safe, balanced, or high_value.', required: false },
+      },
+    ),
+    hostTool(
       'zed_football_lookup',
       'Retrieve football fixtures, results, team or league evidence through Zed\'s existing football services only. Never invent fixtures, scores, or statistics.',
       'external',
