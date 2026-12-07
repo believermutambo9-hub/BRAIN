@@ -58,17 +58,57 @@ export function createZedHostTools(): ActionToolDefinition[] {
   return [
     hostTool(
       'zed_web_search',
-      'Search the live web through Zed\'s configured search providers when current facts, source links, or verification are needed. Returns real dated results and provider status.',
+      'Search the live web for any non-football topic including current events, coding, documentation, science, finance, technology and product comparisons. For breaking or latest news, set topic to news and time_range to day or week. Use only for non-football topics.',
       'research',
       ['web', 'search', 'research', 'sources', 'current'],
-      { query: { type: 'string', description: 'Specific web search query.', required: true } },
+      {
+        query: { type: 'string', description: 'Clear, unbiased web search query.', required: true },
+        topic: { type: 'string', description: 'Topic filter: general, news, or finance.', required: false },
+        time_range: { type: 'string', description: 'Recency filter: day, week, month, or year.', required: false },
+      },
     ),
     hostTool(
       'zed_news_search',
-      'Search current news through Zed\'s configured search providers. Use for recent developments and report the actual publication dates returned.',
+      'Search current news through Zed\'s configured search providers. Use for breaking, latest, or today news and provide actual publication dates returned.',
       'research',
       ['news', 'search', 'current', 'publisher'],
-      { query: { type: 'string', description: 'News topic or named subject.', required: true } },
+      {
+        query: { type: 'string', description: 'News topic or named subject.', required: true },
+        time_range: { type: 'string', description: 'Recency filter: day or week.', required: false },
+      },
+    ),
+    hostTool(
+      'zed_football_intel_search',
+      'Search specialized football sources for xG, corners, cards, odds markets, injuries, suspensions, lineups and tactics. Use only for football. This returns search evidence, not a guaranteed prediction.',
+      'research',
+      ['football', 'soccer', 'stats', 'odds', 'injuries', 'lineups'],
+      {
+        query: { type: 'string', description: 'Focused football research query.', required: true },
+        focus: { type: 'string', description: 'stats, odds_markets, injuries, lineups, tactics, odds_xg, or live_scores.', required: false },
+        deep_search: { type: 'boolean', description: 'Enable deeper multi-source research.', required: false },
+      },
+    ),
+    hostTool(
+      'zed_football_match_data',
+      'Retrieve Zed-verified structured evidence for one football fixture, including future fixture verification, recent completed-match samples, form, H2H, team news and available odds. Never invent missing data.',
+      'external',
+      ['football', 'match-data', 'fixtures', 'form', 'injuries', 'odds'],
+      {
+        home_team: { type: 'string', description: 'Home team name.', required: true },
+        away_team: { type: 'string', description: 'Away team name.', required: true },
+        league: { type: 'string', description: 'Optional competition name.', required: false },
+        date: { type: 'string', description: 'Optional target date in YYYY-MM-DD format or live.', required: false },
+      },
+    ),
+    hostTool(
+      'zed_accumulator_evidence',
+      'Gather Zed-verified structured evidence in parallel for 2 to 4 football fixtures. Returns evidence and missing-data warnings per leg; it does not guarantee a winning accumulator.',
+      'external',
+      ['football', 'accumulator', 'multi-match', 'evidence'],
+      {
+        matches: { type: 'array', description: 'Two to four objects containing home_team, away_team and optional league.', required: true },
+        risk_profile: { type: 'string', description: 'Target profile: safe, balanced, or high_value.', required: false },
+      },
     ),
     hostTool(
       'zed_football_lookup',
